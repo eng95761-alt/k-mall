@@ -91,10 +91,10 @@ def bootstrap_defaults() -> None:
 async def lifespan(app: FastAPI):
     bootstrap_defaults()
     task = None
-    if settings.routers:
+    if settings.routers and settings.collect_enabled:
         task = asyncio.create_task(run_forever(SessionLocal, settings))
     else:
-        log.warning("ROUTERS_JSON is empty — collector not started.")
+        log.warning("Background collector paused (COLLECT_ENABLED=%s, routers=%d).", settings.collect_enabled, len(settings.routers))
     yield
     if task:
         task.cancel()

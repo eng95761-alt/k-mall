@@ -31,7 +31,8 @@ class Settings:
     router_password: str | None
     socks: tuple[str, int] | None
     routers: list[RouterDef] = field(default_factory=list)
-    collect_interval: int = 60
+    collect_interval: int = 120
+    collect_enabled: bool = False
     https_only: bool = True
     history_days: int = 14
     allow_router_writes: bool = False
@@ -66,7 +67,8 @@ def load() -> Settings:
         router_password=os.environ.get("ROUTER_API_PASSWORD"),
         socks=_socks(os.environ.get("SOCKS_PROXY", "127.0.0.1:25344")),
         routers=routers,
-        collect_interval=max(15, int(os.environ.get("COLLECT_INTERVAL", "60"))),
+        collect_interval=max(30, int(os.environ.get("COLLECT_INTERVAL", "120"))),
+        collect_enabled=os.environ.get("COLLECT_ENABLED", "false").lower() == "true",
         https_only=os.environ.get("HTTPS_ONLY", "true").lower() == "true",
         history_days=max(1, int(os.environ.get("HISTORY_DAYS", "14"))),
         allow_router_writes=os.environ.get("ALLOW_ROUTER_WRITES", "false").lower() == "true",

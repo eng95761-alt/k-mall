@@ -1,8 +1,8 @@
 #!/bin/sh
 set -eu
 
-# Open the Back to Home tunnel if its config is provided (Render secret env var).
-if [ -n "${BTH_WG_CONFIG_B64:-}" ]; then
+# Open the Back to Home tunnel if enabled and config is provided (Render secret env var).
+if [ "${ENABLE_BTH_TUNNEL:-true}" = "true" ] && [ -n "${BTH_WG_CONFIG_B64:-}" ]; then
   umask 077
   mkdir -p /tmp/kmall
   printf '%s' "$BTH_WG_CONFIG_B64" | tr -d '\r\n \t' | base64 -d > /tmp/kmall/bth.conf

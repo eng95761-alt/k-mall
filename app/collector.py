@@ -29,14 +29,10 @@ log = logging.getLogger("kmall.collector")
 DEFAULT_OFFLINE_AFTER_FAILS = 2
 DEFAULT_CPU_WARN = 90
 DEFAULT_STORAGE_WARN_PCT = 10
-SNAPSHOT_EVERY_CYCLES = 2
+SNAPSHOT_EVERY_CYCLES = 10
 
 _UMWEB_CACHE: dict[str, tuple[float, dict]] = {}
 _DYNAMIC_ROUTER_IPS: dict[str, str] = {}
-_SUBNET_POOLS: dict[str, list[str]] = {
-    "km222-rb3011": ["172.17.15.", "172.16.15."],
-    "km222-l009": ["172.17.25.", "172.16.25."],
-}
 
 
 def _int(v):
@@ -102,39 +98,7 @@ def _connect_api_with_fallback(r: RouterDef, s: Settings, allow_writes: bool = F
         except Exception as e:
             last_err = e
 
-    # If all configured/cached hosts failed, try fast parallel discovery in known dynamic subnet pools
-    pools = _SUBNET_POOLS.get(r.id, [])
-    if isinstance(pools, str):
-        pools = [pools]
-    candidate_ips = []
-    for prefix in pools:
-        for i in range(0, 36):
-            cand = f"{prefix}{i}"
-            if cand not in ordered_hosts and cand not in candidate_ips:
-                candidate_ips.append(cand)
-
-    if candidate_ips:
-        def _quick_probe(ip: str) -> str | None:
-            try:
-                sock = open_tcp(ip, r.port, s.socks, timeout=2.0)
-                sock.close()
-                return ip
-            except Exception:
-                return None
-
-        with ThreadPoolExecutor(max_workers=8) as ex:
-            responsive = [ip for ip in ex.map(_quick_probe, candidate_ips) if ip]
-
-        for ip in responsive:
-            t0 = time.monotonic()
-            try:
-                api = RouterOSApi(ip, r.port, s.router_user, s.router_password, s.socks, timeout=10.0, allow_writes=allow_writes)
-                _DYNAMIC_ROUTER_IPS[r.id] = ip
-                log.info(f"Auto-discovered dynamic PPPoE IP for {r.id}: {ip}")
-                return api, round((time.monotonic() - t0) * 1000, 1), ip
-            except Exception as e:
-                last_err = e
-
+    # Automatic subnet port-scanning intentionally disabled to never flood BTH/PPPoE links.
     if last_err is None:
         raise RouterOSError(f"no reachable host for {r.id}")
     raise last_err
