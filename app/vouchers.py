@@ -7,7 +7,8 @@ from typing import Iterable
 
 from .collector import parse_routeros_dt
 from .config import RouterDef, Settings
-from .routeros import RouterOSApi, RouterOSError, _attrs
+from .routeros import RouterOSApi, RouterOSError, WritesDisabled, _attrs
+from .um_web import UMWebError, um_web_push_vouchers, um_web_user_action
 
 SAFE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 SAFE_DIGITS = "23456789"
@@ -44,24 +45,29 @@ def generate_batch_pairs(
 
 
 def build_proposal_summary(r: RouterDef, count: int, profile_name: str) -> tuple[str, str, str]:
-    if r.um == "v6":
+    if r.method == "umweb":
+        cmd = f"Echo2 /userman Web ({r.host}:{r.port}) -> Add User + Profile ({profile_name}) + Enable"
+        rollback = f"تعطيل أو إزالة الكروت من واجهة المتصفح /userman على {r.name}"
+    elif r.um == "v6":
         cmd = (
             f"/tool/user-manager/user/add customer=<um-customer> username=<code> password=<pass> + "
-            f"/tool/user-manager/user/create-and-activate-profile profile={profile_name}"
+            f"/tool/user-manager/user/create-and-activate-profile profile={profile_name} + "
+            f"/tool/user-manager/user/enable"
         )
         rollback = f"تعطيل أو إزالة الكروت المضافة من قائمة Users في WinBox/User Manager على {r.name}"
     elif r.um == "v7":
         cmd = (
             f"/user-manager/user/add name=<code> password=<pass> + "
-            f"/user-manager/user-profile/add user=<code> profile={profile_name}"
+            f"/user-manager/user-profile/add user=<code> profile={profile_name} + "
+            f"/user-manager/user/enable"
         )
         rollback = f"تعطيل أو إزالة الكروت المضافة من قائمة User Manager -> Users على {r.name}"
     else:
         cmd = "لا يدعم الكتابة التلقائية (إنشاء محلي للطباعة فقط)"
         rollback = "إجراء محلي فقط — لا يوجد أي تعديل على الراوتر"
     proposal = (
-        f"إنشاء {count} كرت اشتراك على راوتر {r.name} ({r.host}:{r.port}) "
-        f"باستخدام باقة '{profile_name}' عبر محول User Manager ({r.um or 'local'})."
+        f"إنشاء وتفعيل (Enable) {count} كرت اشتراك على راوتر {r.name} ({r.host}:{r.port}) "
+        f"باستخدام باقة '{profile_name}' عبر ({r.method}/{r.um or 'local'})."
     )
     return proposal, cmd, rollback
 
@@ -88,6 +94,16 @@ def push_vouchers_to_router(
     profile_name: str,
     batch_code: str,
 ) -> tuple[int, str | None]:
+    if r.method == "umweb":
+        if not s.allow_router_writes:
+            raise WritesDisabled("الكتابة على الراوترات معطلة (ALLOW_ROUTER_WRITES=false)")
+        u = r.web_user or s.um_web_user or s.router_user
+        p = r.web_password or s.um_web_password or s.router_password
+        if not (u and p):
+            raise RouterOSError("بيانات دخول واجهة User Manager Web غير مضبوطة")
+        pushed = um_web_push_vouchers(r.host, r.port, u, p, cards, profile_name, socks=s.socks)
+        return pushed, None
+
     pushed = 0
     with _connect_api(r, s, allow_writes=s.allow_router_writes) as api:
         if r.um == "v6":
@@ -103,11 +119,17 @@ def push_vouchers_to_router(
                     "comment": f"kmall:{batch_code}",
                     "disabled": "no",
                 })
+                target_ref = item_id or card.username
                 api.write_typed("/tool/user-manager/user/create-and-activate-profile", {
-                    "numbers": item_id or card.username,
+                    "numbers": target_ref,
                     "profile": profile_name,
                     "customer": customer,
                 })
+                # Explicitly ensure user is enabled before printing
+                try:
+                    api.write_typed("/tool/user-manager/user/enable", {"numbers": target_ref})
+                except Exception:
+                    pass
                 card.pushed_to_router = True
                 card.router_item_id = item_id
                 pushed += 1
@@ -128,10 +150,73 @@ def push_vouchers_to_router(
                     "user": card.username,
                     "profile": profile_name,
                 })
+                # Explicitly ensure user is enabled before printing
+                try:
+                    api.write_typed("/user-manager/user/enable", {"numbers": item_id or card.username})
+                except Exception:
+                    pass
                 card.pushed_to_router = True
                 card.router_item_id = item_id
                 pushed += 1
     return pushed, None
+
+
+def manage_hotspot_user(
+    r: RouterDef,
+    s: Settings,
+    target_username: str,
+    action: str,
+) -> dict:
+    """Kick active Hotspot session, or enable/disable/remove a User Manager user."""
+    if action not in ("kick", "enable", "disable", "remove"):
+        raise RouterOSError(f"إجراء غير مدعوم: {action}")
+    if not s.allow_router_writes:
+        raise WritesDisabled("الكتابة على الراوترات معطلة (ALLOW_ROUTER_WRITES=false)")
+
+    if r.method == "umweb":
+        u = r.web_user or s.um_web_user or s.router_user
+        p = r.web_password or s.um_web_password or s.router_password
+        if not (u and p):
+            raise RouterOSError("بيانات دخول واجهة User Manager Web غير مضبوطة")
+        return um_web_user_action(r.host, r.port, u, p, target_username, action, socks=s.socks)
+
+    with _connect_api(r, s, allow_writes=True) as api:
+        if action == "kick":
+            active_rows = api.print("/ip/hotspot/active/print", proplist=[".id", "user"], max_rows=1000)
+            ids = [row[".id"] for row in active_rows if row.get("user") == target_username and ".id" in row]
+            if not ids:
+                return {"ok": False, "detail": f"المستخدم {target_username} غير متصل حالياً على {r.name}"}
+            for item_id in ids:
+                api.write_typed("/ip/hotspot/active/remove", {"numbers": item_id})
+            return {"ok": True, "detail": f"تم قطع اتصال {target_username} ({len(ids)} جلسة) من {r.name}"}
+
+        cmd_print = "/tool/user-manager/user/print" if r.um == "v6" else "/user-manager/user/print"
+        name_key = "username" if r.um == "v6" else "name"
+        all_users = api.print(cmd_print, proplist=[".id", name_key], max_rows=3000)
+        matched_ids = [u[".id"] for u in all_users if u.get(name_key) == target_username and ".id" in u]
+        if not matched_ids:
+            return {"ok": False, "detail": f"المستخدم {target_username} غير موجود في User Manager على {r.name}"}
+
+        cmd_map = {
+            "enable": "/tool/user-manager/user/enable" if r.um == "v6" else "/user-manager/user/enable",
+            "disable": "/tool/user-manager/user/disable" if r.um == "v6" else "/user-manager/user/disable",
+            "remove": "/tool/user-manager/user/remove" if r.um == "v6" else "/user-manager/user/remove",
+        }
+        # If removing, kick active hotspot session first if online
+        if action == "remove":
+            active_rows = api.print("/ip/hotspot/active/print", proplist=[".id", "user"], max_rows=1000)
+            for row in active_rows:
+                if row.get("user") == target_username and ".id" in row:
+                    try:
+                        api.write_typed("/ip/hotspot/active/remove", {"numbers": row[".id"]})
+                    except Exception:
+                        pass
+
+        for item_id in matched_ids:
+            api.write_typed(cmd_map[action], {"numbers": item_id})
+
+        ar_labels = {"enable": "تفعيل", "disable": "إيقاف مؤقت", "remove": "حذف نهائي"}
+        return {"ok": True, "detail": f"تم {ar_labels[action]} للمستخدم {target_username} على {r.name}"}
 
 
 def inspect_old_closed_sessions(r: RouterDef, s: Settings, min_age_days: int = 0, max_scan: int = 500) -> list[dict]:

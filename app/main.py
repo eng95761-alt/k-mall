@@ -26,12 +26,14 @@ from .collector import (DEFAULT_CPU_WARN, DEFAULT_OFFLINE_AFTER_FAILS,
 from .db import (Alert, AuditLog, ChangeLog, Customer, Payment, Plan, Router,
                  RouterSnapshot, Sample, Setting, Subscription, User,
                  VoucherBatch, VoucherCard, make_session_factory, utcnow)
+from .pdf_vouchers import generate_vouchers_pdf
 from .routeros import RouterOSError, WritesDisabled
 from .security import (SECURITY_HEADERS, LoginLimiter, hash_password,
                        verify_password)
+from .um_web import UMWebError
 from .vouchers import (build_proposal_summary, generate_batch_pairs,
-                       inspect_old_closed_sessions, push_vouchers_to_router,
-                       remove_expired_items_safely)
+                       inspect_old_closed_sessions, manage_hotspot_user,
+                       push_vouchers_to_router, remove_expired_items_safely)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("kmall")
@@ -1083,8 +1085,8 @@ def push_voucher_batch(batch_id: int, body: BatchPushIn, request: Request, user:
         if body.confirm_router_id != b.router_id:
             raise HTTPException(400, "معرّف الراوتر المؤكَّد لا يطابق الدفعة")
         rdef = defs.get(b.router_id)
-        if not rdef or rdef.method != "api" or rdef.um not in ("v6", "v7"):
-            raise HTTPException(400, "هذا الراوتر لا يدعم الدفع الآلي عبر API (قراءة فقط)")
+        if not rdef or rdef.method not in ("api", "umweb"):
+            raise HTTPException(400, "هذا الراوتر لا يدعم الدفع الآلي")
 
         cards = db.scalars(select(VoucherCard).where(VoucherCard.batch_id == batch_id).order_by(VoucherCard.id)).all()
         proposal, _, rollback = build_proposal_summary(rdef, len(cards), b.profile_name)
@@ -1112,7 +1114,7 @@ def push_voucher_batch(batch_id: int, body: BatchPushIn, request: Request, user:
             db.commit()
             audit(user["username"], "voucher_batch_push", f"{op_id} pushed={pushed}", client_ip(request))
             return {"ok": True, "op_id": op_id, "pushed": pushed, "status": b.status}
-        except (RouterOSError, WritesDisabled, OSError) as e:
+        except (RouterOSError, UMWebError, WritesDisabled, OSError) as e:
             b.status = "partial" if any(c.pushed_to_router for c in cards) else "failed"
             db.add(ChangeLog(
                 op_id=op_id, router_id=b.router_id, operator=user["username"],
@@ -1122,6 +1124,89 @@ def push_voucher_batch(batch_id: int, body: BatchPushIn, request: Request, user:
             ))
             db.commit()
             raise HTTPException(502, f"توقف التنفيذ عند أول خطأ: {e}")
+
+
+@app.get("/api/vouchers/batches/{batch_id}/pdf")
+def export_voucher_batch_pdf(
+    batch_id: int,
+    cols: int = 5,
+    rows: int = 5,
+    user: dict = Depends(current_user),
+):
+    with SessionLocal() as db:
+        b = db.get(VoucherBatch, batch_id)
+        if not b:
+            raise HTTPException(404, "الدفعة غير موجودة")
+        cards = db.scalars(select(VoucherCard).where(VoucherCard.batch_id == batch_id).order_by(VoucherCard.id)).all()
+    pdf_bytes = generate_vouchers_pdf(
+        cards=cards,
+        batch_code=b.batch_code,
+        profile_name=b.profile_name,
+        price_iqd=b.price_iqd,
+        cols=cols,
+        rows=rows,
+    )
+    filename = f"kmall-{b.batch_code}-{cols}x{rows}.pdf"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+class HotspotUserActionIn(BaseModel):
+    router_id: str = Field(..., min_length=1, max_length=64)
+    username: str = Field(..., min_length=1, max_length=128)
+    action: str = Field(..., pattern="^(kick|enable|disable|remove)$")
+
+
+@app.post("/api/hotspot/user-action")
+def hotspot_user_action(body: HotspotUserActionIn, request: Request, user: dict = Depends(require_owner)):
+    defs = {r.id: r for r in settings.routers}
+    rdef = defs.get(body.router_id)
+    if not rdef:
+        raise HTTPException(404, "الراوتر غير موجود")
+    op_id = f"OP-{utcnow().strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}"
+    proposal = f"تنفيذ ({body.action}) للمستخدم {body.username} على {rdef.name}"
+
+    if not settings.allow_router_writes:
+        with SessionLocal() as db:
+            db.add(ChangeLog(
+                op_id=op_id, router_id=rdef.id, operator=user["username"],
+                action=f"user_{body.action}", proposal=proposal,
+                approval_record=f"owner:{user['username']} (blocked by ALLOW_ROUTER_WRITES=false)",
+                result="blocked", detail="ALLOW_ROUTER_WRITES=false", rollback_hint="—",
+            ))
+            db.commit()
+        raise HTTPException(403, "الكتابة على الراوترات معطلة (ALLOW_ROUTER_WRITES=false). فعّلها في الإعدادات/البيئة للتنفيذ.")
+
+    try:
+        res = manage_hotspot_user(rdef, settings, body.username, body.action)
+        with SessionLocal() as db:
+            db.add(ChangeLog(
+                op_id=op_id, router_id=rdef.id, operator=user["username"],
+                action=f"user_{body.action}", proposal=proposal,
+                approval_record=f"owner:{user['username']} direct control",
+                result="success" if res.get("ok") else "failed",
+                detail=res.get("detail", ""), rollback_hint="يمكن إعادة التفعيل من نفس الواجهة",
+            ))
+            db.commit()
+        audit(user["username"], f"hotspot_user_{body.action}", f"{rdef.id}:{body.username} -> {res.get('ok')}", client_ip(request))
+        if not res.get("ok"):
+            raise HTTPException(400, res.get("detail", "تعذر تنفيذ الإجراء"))
+        return {"ok": True, "op_id": op_id, **res}
+    except HTTPException:
+        raise
+    except (RouterOSError, UMWebError, WritesDisabled, OSError) as e:
+        with SessionLocal() as db:
+            db.add(ChangeLog(
+                op_id=op_id, router_id=rdef.id, operator=user["username"],
+                action=f"user_{body.action}", proposal=proposal,
+                approval_record=f"owner:{user['username']} direct control",
+                result="failed", detail=str(e), rollback_hint="—",
+            ))
+            db.commit()
+        raise HTTPException(502, f"فشل تنفيذ الإجراء على الراوتر: {e}")
 
 
 @app.get("/api/changes")

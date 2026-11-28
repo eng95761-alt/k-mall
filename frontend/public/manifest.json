@@ -1,0 +1,19 @@
+{
+  "name": "شبكة مجمع كربلاء التجاري — K-Mall",
+  "short_name": "K-Mall Net",
+  "description": "إدارة المايكروتكات والهوتسبوت والكروت ومراقبة الشبكة",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#020617",
+  "theme_color": "#0891b2",
+  "dir": "rtl",
+  "lang": "ar",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

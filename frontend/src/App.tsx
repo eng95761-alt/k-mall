@@ -8,6 +8,7 @@ import { CleanupMaintenanceTab } from './components/tabs/CleanupMaintenanceTab'
 import { CommercialTab } from './components/tabs/CommercialTab'
 import { SecurityAuditTab } from './components/tabs/SecurityAuditTab'
 import { LoginModal } from './components/LoginModal'
+import { Activity, Layers, Ticket, Trash2, Users, ShieldCheck } from 'lucide-react'
 import { SystemOverview, AlertItem } from './types'
 import { api } from './api'
 
@@ -98,7 +99,7 @@ export const App: React.FC = () => {
         allowWrites={overview?.allow_router_writes ?? false}
       />
 
-      <main className="flex-1 max-w-7xl mx-auto w-full px-4 sm:px-6 lg:px-8 py-6">
+      <main className="flex-1 max-w-7xl mx-auto w-full px-3 sm:px-6 lg:px-8 py-4 sm:py-6 pb-24 md:pb-6">
         <StatsCards overview={overview} />
 
         {activeTab === 'monitoring' && (
@@ -138,6 +139,33 @@ export const App: React.FC = () => {
           <SecurityAuditTab allowWrites={overview?.allow_router_writes ?? false} />
         )}
       </main>
+
+      {/* Mobile Bottom Navigation Bar */}
+      <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-slate-900/95 backdrop-blur-lg border-t border-slate-800 px-1 py-1.5 flex items-center justify-around shadow-2xl">
+        {[
+          { id: 'monitoring', label: 'الرئيسية', icon: Activity },
+          { id: 'network', label: 'الشبكة', icon: Layers },
+          { id: 'vouchers', label: 'الكروت', icon: Ticket },
+          { id: 'commercial', label: 'المشتركين', icon: Users },
+          { id: 'cleanup', label: 'الصيانة', icon: Trash2 },
+          { id: 'security', label: 'الأمان', icon: ShieldCheck },
+        ].map((item) => {
+          const Icon = item.icon
+          const active = activeTab === item.id
+          return (
+            <button
+              key={item.id}
+              onClick={() => setActiveTab(item.id)}
+              className={`flex flex-col items-center justify-center gap-0.5 px-2 py-1 rounded-xl text-[10px] font-medium transition ${
+                active ? 'text-cyan-400 bg-cyan-950/50' : 'text-slate-400'
+              }`}
+            >
+              <Icon className={`w-4 h-4 ${active ? 'text-cyan-400' : 'text-slate-500'}`} />
+              <span>{item.label}</span>
+            </button>
+          )
+        })}
+      </nav>
     </div>
   )
 }

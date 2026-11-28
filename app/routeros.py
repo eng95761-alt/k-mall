@@ -40,12 +40,17 @@ READ_ONLY_COMMANDS = frozenset({
 })
 
 TYPED_WRITE_ALLOWLIST: dict[str, frozenset[str]] = {
+    "/ip/hotspot/active/remove": frozenset({"numbers"}),
     "/tool/user-manager/user/add": frozenset({"customer", "username", "password", "comment", "disabled"}),
     "/tool/user-manager/user/create-and-activate-profile": frozenset({"numbers", "profile", "customer"}),
+    "/tool/user-manager/user/enable": frozenset({"numbers"}),
+    "/tool/user-manager/user/disable": frozenset({"numbers"}),
     "/tool/user-manager/user/remove": frozenset({"numbers"}),
     "/tool/user-manager/session/remove": frozenset({"numbers"}),
     "/user-manager/user/add": frozenset({"name", "password", "group", "comment", "disabled"}),
     "/user-manager/user-profile/add": frozenset({"user", "profile"}),
+    "/user-manager/user/enable": frozenset({"numbers"}),
+    "/user-manager/user/disable": frozenset({"numbers"}),
     "/user-manager/user/remove": frozenset({"numbers"}),
     "/user-manager/session/remove": frozenset({"numbers"}),
 }

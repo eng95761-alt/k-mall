@@ -37,7 +37,7 @@ export const VoucherStudioTab: React.FC<VoucherStudioTabProps> = ({
 
   // Form state
   const [selectedProfile, setSelectedProfile] = useState<string>('')
-  const [cardCount, setCardCount] = useState<number>(20)
+  const [cardCount, setCardCount] = useState<number>(25)
   const [prefix, setPrefix] = useState<string>('KM')
   const [priceIqd, setPriceIqd] = useState<number>(5000)
   const [digitsOnly, setDigitsOnly] = useState<boolean>(true)
@@ -435,7 +435,17 @@ export const VoucherStudioTab: React.FC<VoucherStudioTabProps> = ({
                         </button>
 
                         <a
-                          href={`/api/export/vouchers/${b.id}.csv`}
+                          href={api.getBatchPdfUrl(b.id, 5, 5)}
+                          download
+                          className="px-2.5 py-1 rounded-lg bg-indigo-950/80 hover:bg-indigo-900 border border-indigo-700 text-indigo-200 text-[11px] flex items-center gap-1 transition font-semibold"
+                          title="تحميل ملف PDF مرتب 25 كارت في صفحة A4"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>PDF (25/A4)</span>
+                        </a>
+
+                        <a
+                          href={`/api/reports/batch/${b.id}.csv`}
                           download
                           className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] flex items-center gap-1 transition"
                         >
@@ -504,14 +514,24 @@ export const VoucherStudioTab: React.FC<VoucherStudioTabProps> = ({
               ))}
             </div>
 
-            <div className="p-4 border-t border-slate-800 flex justify-between items-center bg-slate-950/40">
-              <button
-                onClick={() => setShowPrintModal(true)}
-                className="flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs"
-              >
-                <Printer className="w-4 h-4" />
-                <span>معاينة الطباعة (A4 / حراري)</span>
-              </button>
+            <div className="p-4 border-t border-slate-800 flex flex-wrap gap-2 justify-between items-center bg-slate-950/40">
+              <div className="flex flex-wrap gap-2">
+                <a
+                  href={api.getBatchPdfUrl(viewBatch.id, 5, 5)}
+                  download
+                  className="flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>تحميل PDF (25 كارت / A4)</span>
+                </a>
+                <button
+                  onClick={() => setShowPrintModal(true)}
+                  className="flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>معاينة الطباعة (A4 / حراري)</span>
+                </button>
+              </div>
               <button
                 onClick={() => setViewBatch(null)}
                 className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs"

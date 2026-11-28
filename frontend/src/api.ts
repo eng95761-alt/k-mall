@@ -109,11 +109,16 @@ export const api = {
   },
   getSummary: () => request<any>('/summary'),
 
-  // Hotspot Active Clients
+  // Hotspot Active Clients & User Control
   getActiveClients: (routerId?: string, q = '') =>
     request<{ count: number; clients: HotspotActiveClient[] }>(
       `/hotspot/active?${routerId && routerId !== 'all' ? `router_id=${routerId}&` : ''}q=${encodeURIComponent(q)}`
     ),
+  userAction: (router_id: string, username: string, action: 'kick' | 'enable' | 'disable' | 'remove') =>
+    request<{ ok: boolean; op_id: string; detail: string }>('/hotspot/user-action', {
+      method: 'POST',
+      body: JSON.stringify({ router_id, username, action }),
+    }),
 
   // Routers
   getRouter: (id: string) => request<any>(`/routers/${id}`),
@@ -140,6 +145,8 @@ export const api = {
     const res = await request<any>(`/vouchers/batches/${batchId}`)
     return { batch: res.batch || res, cards: res.cards || [] }
   },
+  getBatchPdfUrl: (batchId: number, cols = 5, rows = 5) =>
+    `${API_BASE}/vouchers/batches/${batchId}/pdf?cols=${cols}&rows=${rows}`,
   generateBatch: async (data: {
     router_id: string
     profile_name: string

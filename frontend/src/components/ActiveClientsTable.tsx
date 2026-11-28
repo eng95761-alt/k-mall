@@ -12,6 +12,10 @@ import {
   Filter,
   CheckCircle2,
   AlertTriangle,
+  WifiOff,
+  Ban,
+  Trash2,
+  X,
 } from 'lucide-react'
 import { HotspotActiveClient, RouterItem } from '../types'
 import { api } from '../api'
@@ -29,6 +33,32 @@ export const ActiveClientsTable: React.FC<ActiveClientsTableProps> = ({
   const [loading, setLoading] = useState<boolean>(true)
   const [selectedRouter, setSelectedRouter] = useState<string>('all')
   const [searchQuery, setSearchQuery] = useState<string>('')
+  const [busyKey, setBusyKey] = useState<string | null>(null)
+  const [confirmTarget, setConfirmTarget] = useState<{
+    client: HotspotActiveClient
+    action: 'kick' | 'disable' | 'enable' | 'remove'
+  } | null>(null)
+  const [toast, setToast] = useState<{ ok: boolean; text: string } | null>(null)
+
+  const runUserAction = async (
+    client: HotspotActiveClient,
+    action: 'kick' | 'enable' | 'disable' | 'remove'
+  ) => {
+    const key = `${client.router_id}:${client.username}:${action}`
+    setBusyKey(key)
+    setConfirmTarget(null)
+    try {
+      const res = await api.userAction(client.router_id, client.username, action)
+      setToast({ ok: true, text: res.detail || 'تم تنفيذ الإجراء بنجاح' })
+      await loadClients()
+      if (onRefreshOverview) onRefreshOverview()
+    } catch (err: any) {
+      setToast({ ok: false, text: err.message || 'تعذر تنفيذ الإجراء' })
+    } finally {
+      setBusyKey(null)
+      setTimeout(() => setToast(null), 5000)
+    }
+  }
 
   const loadClients = async () => {
     setLoading(true)
@@ -185,8 +215,107 @@ export const ActiveClientsTable: React.FC<ActiveClientsTableProps> = ({
         </div>
       </div>
 
-      {/* Table Content */}
-      <div className="overflow-x-auto">
+      {/* Toast feedback */}
+      {toast && (
+        <div
+          className={`mx-4 mt-3 px-4 py-2.5 rounded-xl border text-xs font-medium flex items-center justify-between ${
+            toast.ok
+              ? 'bg-emerald-950/70 border-emerald-800 text-emerald-200'
+              : 'bg-rose-950/70 border-rose-800 text-rose-200'
+          }`}
+        >
+          <span>{toast.text}</span>
+          <button onClick={() => setToast(null)} className="p-1 hover:opacity-75">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Mobile-First Smart Cards View */}
+      <div className="md:hidden divide-y divide-slate-800/70">
+        {clients.length > 0 ? (
+          clients.map((c, idx) => (
+            <div key={idx} className="p-4 space-y-3 bg-slate-900/40">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                    <span className="font-mono font-bold text-sm text-slate-100 select-all">
+                      {c.username}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 mt-1 text-[11px] text-slate-400">
+                    <span>{c.router_name}</span>
+                    <span>•</span>
+                    <span className="text-indigo-300 font-mono">{c.profile}</span>
+                  </div>
+                </div>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                    c.is_expired
+                      ? 'bg-rose-950 text-rose-400 border border-rose-800'
+                      : 'bg-emerald-950 text-emerald-300 border border-emerald-800/80'
+                  }`}
+                >
+                  {c.time_left}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 text-[11px] bg-slate-950/60 p-2.5 rounded-xl border border-slate-800/70">
+                <div>
+                  <span className="text-slate-500 block text-[10px]">IP / MAC</span>
+                  <span dir="ltr" className="font-mono text-cyan-300 block">{c.ip_address}</span>
+                  <span dir="ltr" className="font-mono text-slate-500 text-[10px] block">{c.mac_address}</span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block text-[10px]">الاستهلاك والوقت</span>
+                  <div className="flex items-center gap-2 font-mono">
+                    <span className="text-cyan-400">↓ {fmtBytes(c.bytes_out)}</span>
+                    <span className="text-indigo-400">↑ {fmtBytes(c.bytes_in)}</span>
+                  </div>
+                  <span className="text-slate-400 text-[10px]">متصل: {c.uptime || '—'}</span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  onClick={() => setConfirmTarget({ client: c, action: 'kick' })}
+                  disabled={busyKey !== null}
+                  className="flex items-center justify-center gap-1 py-2 px-2 rounded-xl bg-amber-950/60 hover:bg-amber-900/70 border border-amber-800/60 text-amber-300 text-[11px] font-semibold transition"
+                >
+                  <WifiOff className="w-3.5 h-3.5" />
+                  <span>طرد</span>
+                </button>
+                <button
+                  onClick={() => setConfirmTarget({ client: c, action: 'disable' })}
+                  disabled={busyKey !== null}
+                  className="flex items-center justify-center gap-1 py-2 px-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-semibold transition"
+                >
+                  <Ban className="w-3.5 h-3.5" />
+                  <span>إيقاف</span>
+                </button>
+                <button
+                  onClick={() => setConfirmTarget({ client: c, action: 'remove' })}
+                  disabled={busyKey !== null}
+                  className="flex items-center justify-center gap-1 py-2 px-2 rounded-xl bg-rose-950/60 hover:bg-rose-900/70 border border-rose-800/60 text-rose-300 text-[11px] font-semibold transition"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>حذف</span>
+                </button>
+              </div>
+            </div>
+          ))
+        ) : (
+          <div className="p-8 text-center text-slate-500 text-xs">
+            {loading
+              ? 'جاري جلب المشتركين النشطين من الراوترات...'
+              : 'لا يوجد مشتركون نشطون متطابقون مع الفلتر الحالي.'}
+          </div>
+        )}
+      </div>
+
+      {/* Desktop Table Content */}
+      <div className="hidden md:block overflow-x-auto">
         <table className="w-full text-right text-xs">
           <thead className="bg-slate-950/70 text-slate-400 border-b border-slate-800 font-medium">
             <tr>
@@ -198,6 +327,7 @@ export const ActiveClientsTable: React.FC<ActiveClientsTableProps> = ({
               <th className="p-3.5">الوقت المتبقي</th>
               <th className="p-3.5">عنوان IP والماك</th>
               <th className="p-3.5 text-center">البيانات (تنزيل / رفع)</th>
+              <th className="p-3.5 text-center">التحكم</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-800/60 text-slate-300">
@@ -295,11 +425,41 @@ export const ActiveClientsTable: React.FC<ActiveClientsTableProps> = ({
                       </span>
                     </div>
                   </td>
+
+                  {/* Control Actions */}
+                  <td className="p-3.5 text-center">
+                    <div className="flex items-center justify-center gap-1.5">
+                      <button
+                        onClick={() => setConfirmTarget({ client: c, action: 'kick' })}
+                        disabled={busyKey !== null}
+                        title="طرد / قطع الاتصال"
+                        className="p-1.5 rounded-lg bg-amber-950/60 hover:bg-amber-900/70 border border-amber-800/60 text-amber-300 transition"
+                      >
+                        <WifiOff className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={() => setConfirmTarget({ client: c, action: 'disable' })}
+                        disabled={busyKey !== null}
+                        title="إيقاف مؤقت (Disable)"
+                        className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 transition"
+                      >
+                        <Ban className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={() => setConfirmTarget({ client: c, action: 'remove' })}
+                        disabled={busyKey !== null}
+                        title="حذف نهائي (Remove)"
+                        className="p-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900/70 border border-rose-800/60 text-rose-300 transition"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </td>
                 </tr>
               ))
             ) : (
               <tr>
-                <td colSpan={8} className="p-8 text-center text-slate-500">
+                <td colSpan={9} className="p-8 text-center text-slate-500">
                   {loading
                     ? 'جاري جلب المشتركين النشطين من الراوترات...'
                     : 'لا يوجد مشتركون نشطون متطابقون مع الفلتر الحالي.'}
@@ -309,6 +469,53 @@ export const ActiveClientsTable: React.FC<ActiveClientsTableProps> = ({
           </tbody>
         </table>
       </div>
+
+      {/* Confirm Action Modal */}
+      {confirmTarget && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h4 className="text-sm font-bold text-slate-100">
+                {confirmTarget.action === 'kick' && 'تأكيد قطع الاتصال (Kick)'}
+                {confirmTarget.action === 'disable' && 'تأكيد إيقاف المستخدم (Disable)'}
+                {confirmTarget.action === 'enable' && 'تأكيد تفعيل المستخدم (Enable)'}
+                {confirmTarget.action === 'remove' && 'تأكيد الحذف النهائي (Remove)'}
+              </h4>
+              <button
+                onClick={() => setConfirmTarget(null)}
+                className="p-1 rounded-lg hover:bg-slate-800 text-slate-400"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              هل أنت متأكد من تنفيذ هذا الإجراء على المستخدم{' '}
+              <span className="font-mono font-bold text-cyan-300">{confirmTarget.client.username}</span>{' '}
+              في راوتر <span className="font-semibold text-white">{confirmTarget.client.router_name}</span>؟
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                onClick={() => setConfirmTarget(null)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium"
+              >
+                إلغاء
+              </button>
+              <button
+                onClick={() => runUserAction(confirmTarget.client, confirmTarget.action)}
+                className={`px-4 py-2 rounded-xl text-white text-xs font-bold ${
+                  confirmTarget.action === 'remove'
+                    ? 'bg-rose-600 hover:bg-rose-500'
+                    : confirmTarget.action === 'kick'
+                    ? 'bg-amber-600 hover:bg-amber-500'
+                    : 'bg-cyan-600 hover:bg-cyan-500'
+                }`}
+              >
+                تأكيد التنفيذ
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

@@ -422,3 +422,266 @@ def rebuild_um_web_db(
                 click_btn(logout_btns[0])
             except Exception:
                 pass
+
+
+def _echo2_login(
+    host: str,
+    port: int,
+    username: str,
+    password: str,
+    socks: tuple[str, int] | None = None,
+    timeout: float = 30.0,
+):
+    """Log into Echo2 /userman and return (r2_xml, tid, cookie, click_btn, logout_fn)."""
+    status, _, cookie = _request(host, port, "/userman", socks, timeout)
+    if status != 200 or not cookie:
+        raise UMWebError(f"GET /userman failed (status={status})")
+    init_xml = b'<client-message type="initialize"><message-part processor="EchoClientAnalyzer"/></client-message>'
+    status, r1, cookie = _request(
+        host, port, "/userman/?serviceId=Echo.Synchronize", socks, timeout,
+        method="POST", body=init_xml, cookie=cookie,
+    )
+    if status != 200:
+        raise UMWebError(f"Echo init failed (status={status})")
+
+    tid_m = re.search(r'trans-id="(\d+)"', r1)
+    text_inputs = re.findall(r'<input id="(c_\d+)"[^>]*type="text"', r1)
+    pass_inputs = re.findall(r'<input id="(c_\d+)"[^>]*type="password"', r1)
+    login_btns = re.findall(r'<div id="(c_\d+)"[^>]*>Log in</div>', r1)
+    if not (tid_m and text_inputs and pass_inputs and login_btns):
+        raise UMWebError("unexpected Echo login form")
+
+    login_xml = (
+        f'<client-message trans-id="{tid_m.group(1)}">'
+        f'<message-part processor="EchoPropertyUpdate">'
+        f'<property component-id="{text_inputs[0]}" name="text">{escape(username)}</property>'
+        f'<property component-id="{pass_inputs[0]}" name="text">{escape(password)}</property>'
+        f'</message-part>'
+        f'<message-part processor="EchoAction"><action component-id="{login_btns[0]}" name="click"/></message-part>'
+        f'</client-message>'
+    ).encode("utf-8")
+
+    status, r2, cookie = _request(
+        host, port, "/userman/?serviceId=Echo.Synchronize", socks, timeout,
+        method="POST", body=login_xml, cookie=cookie,
+    )
+    if status != 200:
+        raise UMWebError(f"Echo login failed (status={status})")
+    if "invalid user name or password" in r2.lower():
+        raise UMWebError("invalid User Manager web credentials")
+
+    tid = (re.search(r'trans-id="(\d+)"', r2) or [None, "2"])[1]
+    logout_btns = re.findall(r'<div id="(c_\d+)"[^>]*>Logout</div>', r2)
+
+    def send_xml(parts: str) -> str:
+        nonlocal tid, cookie
+        xml = f'<client-message trans-id="{tid}">{parts}</client-message>'.encode("utf-8")
+        st, resp, cookie = _request(
+            host, port, "/userman/?serviceId=Echo.Synchronize", socks, timeout,
+            method="POST", body=xml, cookie=cookie,
+        )
+        if st == 200:
+            m = re.search(r'trans-id="(\d+)"', resp)
+            if m:
+                tid = m.group(1)
+        return resp
+
+    def click_btn(btn_id: str) -> str:
+        return send_xml(f'<message-part processor="EchoAction"><action component-id="{btn_id}" name="click"/></message-part>')
+
+    def logout() -> None:
+        if logout_btns:
+            try:
+                click_btn(logout_btns[0])
+            except Exception:
+                pass
+
+    return r2, send_xml, click_btn, logout
+
+
+def _find_btn_by_label(xml_text: str, label: str) -> str | None:
+    m = re.search(rf'<div id="(c_\d+)"[^>]*>{re.escape(label)}</div>', xml_text)
+    if m:
+        return m.group(1)
+    m2 = re.search(rf'id="(c_\d+)"[^>]*>{re.escape(label)}<', xml_text)
+    return m2.group(1) if m2 else None
+
+
+def _find_row_checkbox(xml_text: str, target_username: str) -> str | None:
+    """Find the Echo2 checkbox component ID in the table row containing target_username."""
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return None
+    for tr in root.iter():
+        if tr.tag.split("}")[-1] != "tr":
+            continue
+        row_text = "".join(tr.itertext())
+        if target_username not in row_text:
+            continue
+        for elem in tr.iter():
+            tag = elem.tag.split("}")[-1]
+            if tag == "input" and elem.attrib.get("type") == "checkbox" and elem.attrib.get("id"):
+                return elem.attrib["id"]
+            if tag in ("div", "span", "td") and elem.attrib.get("id", "").startswith("c_"):
+                if "checkbox" in elem.attrib.get("class", "").lower():
+                    return elem.attrib["id"]
+    return None
+
+
+def um_web_push_vouchers(
+    host: str,
+    port: int,
+    username: str,
+    password: str,
+    cards: list,
+    profile_name: str,
+    socks: tuple[str, int] | None = None,
+    timeout: float = 35.0,
+) -> int:
+    """Create vouchers via Echo2 /userman web UI and ensure they are Enabled before printing."""
+    r2, send_xml, click_btn, logout = _echo2_login(host, port, username, password, socks, timeout)
+    pushed = 0
+    try:
+        users_btn = _find_btn_by_label(r2, "Users")
+        page_xml = click_btn(users_btn) if users_btn else r2
+
+        for card in cards:
+            if getattr(card, "pushed_to_router", False):
+                continue
+            add_btn = _find_btn_by_label(page_xml, "Add") or _find_btn_by_label(r2, "Add")
+            if not add_btn:
+                raise UMWebError("زر Add غير موجود في واجهة User Manager")
+            r_add = click_btn(add_btn)
+            one_btn = _find_btn_by_label(r_add, "One")
+            r_form = click_btn(one_btn) if one_btn else r_add
+
+            inputs = re.findall(r'<input id="(c_\d+)"[^>]*type="(?:text|password)"', r_form)
+            if len(inputs) < 2:
+                raise UMWebError("نموذج إضافة المستخدم في /userman غير متوقع")
+            u_inp, p_inp = inputs[0], inputs[1]
+
+            props = [
+                f'<property component-id="{u_inp}" name="text">{escape(card.username)}</property>',
+                f'<property component-id="{p_inp}" name="text">{escape(card.password)}</property>',
+            ]
+
+            # Select profile if dropdown exists in form
+            sel_m = re.search(r'<select id="(c_\d+)"[^>]*>(.*?)</select>', r_form, re.S)
+            if sel_m and profile_name:
+                sel_id, sel_body = sel_m.group(1), sel_m.group(2)
+                opts = re.findall(r'<option[^>]*value="(\d+)"[^>]*>([^<]+)</option>', sel_body)
+                for opt_val, opt_label in opts:
+                    if opt_label.strip() == profile_name.strip():
+                        props.append(f'<property component-id="{sel_id}" name="selection">{escape(opt_val)}</property>')
+                        break
+
+            save_btn = _find_btn_by_label(r_form, "Add") or _find_btn_by_label(r_form, "Save")
+            if not save_btn:
+                raise UMWebError("زر الحفظ في نموذج إضافة الكرت غير موجود")
+
+            r_saved = send_xml(
+                f'<message-part processor="EchoPropertyUpdate">{"".join(props)}</message-part>'
+                f'<message-part processor="EchoAction"><action component-id="{save_btn}" name="click"/></message-part>'
+            )
+
+            # Explicitly click Enable on the newly created user (as required before printing)
+            cb_id = _find_row_checkbox(r_saved, card.username)
+            if cb_id:
+                send_xml(
+                    f'<message-part processor="EchoPropertyUpdate">'
+                    f'<property component-id="{cb_id}" name="selected" value="true"/>'
+                    f'</message-part>'
+                )
+                edit_btn = _find_btn_by_label(r_saved, "Edit") or _find_btn_by_label(page_xml, "Edit")
+                if edit_btn:
+                    r_edit = click_btn(edit_btn)
+                    en_btn = _find_btn_by_label(r_edit, "Enable")
+                    if en_btn:
+                        page_xml = click_btn(en_btn)
+                    else:
+                        page_xml = r_saved
+                else:
+                    page_xml = r_saved
+            else:
+                page_xml = r_saved
+
+            card.pushed_to_router = True
+            pushed += 1
+        return pushed
+    finally:
+        logout()
+
+
+def um_web_user_action(
+    host: str,
+    port: int,
+    username: str,
+    password: str,
+    target_username: str,
+    action: str,
+    socks: tuple[str, int] | None = None,
+    timeout: float = 30.0,
+) -> dict:
+    """Perform kick / enable / disable / remove on Echo2 /userman web interface."""
+    if action not in ("kick", "enable", "disable", "remove"):
+        raise UMWebError(f"إجراء غير مدعوم: {action}")
+
+    r2, send_xml, click_btn, logout = _echo2_login(host, port, username, password, socks, timeout)
+    try:
+        if action == "kick":
+            asess_m = re.search(r'<div id="(c_\d+)"[^>]*>\d+\s+A sessions</div>', r2)
+            if not asess_m:
+                return {"ok": False, "detail": "لا توجد جلسات نشطة حالياً"}
+            r_list = click_btn(asess_m.group(1))
+            cb_id = _find_row_checkbox(r_list, target_username)
+            if not cb_id:
+                return {"ok": False, "detail": f"المستخدم {target_username} غير متصل حالياً"}
+            send_xml(
+                f'<message-part processor="EchoPropertyUpdate">'
+                f'<property component-id="{cb_id}" name="selected" value="true"/>'
+                f'</message-part>'
+            )
+            close_btn = _find_btn_by_label(r_list, "Close") or _find_btn_by_label(r_list, "Remove")
+            if close_btn:
+                click_btn(close_btn)
+                return {"ok": True, "detail": f"تم قطع اتصال {target_username} عبر واجهة اليوزر منجر"}
+            return {"ok": False, "detail": "لم يتم العثور على زر قطع الجلسة في واجهة الويب"}
+
+        users_btn = _find_btn_by_label(r2, "Users")
+        r_users = click_btn(users_btn) if users_btn else r2
+        cb_id = _find_row_checkbox(r_users, target_username)
+
+        # Try search box if user is not on page 0
+        if not cb_id:
+            search_inp = re.findall(r'<input id="(c_\d+)"[^>]*type="text"', r_users)
+            search_btn = _find_btn_by_label(r_users, "Search")
+            if search_inp and search_btn:
+                r_users = send_xml(
+                    f'<message-part processor="EchoPropertyUpdate">'
+                    f'<property component-id="{search_inp[0]}" name="text">{escape(target_username)}</property>'
+                    f'</message-part>'
+                    f'<message-part processor="EchoAction"><action component-id="{search_btn}" name="click"/></message-part>'
+                )
+                cb_id = _find_row_checkbox(r_users, target_username)
+
+        if not cb_id:
+            return {"ok": False, "detail": f"لم يتم العثور على المستخدم {target_username} في قائمة اليوزر منجر"}
+
+        send_xml(
+            f'<message-part processor="EchoPropertyUpdate">'
+            f'<property component-id="{cb_id}" name="selected" value="true"/>'
+            f'</message-part>'
+        )
+        edit_btn = _find_btn_by_label(r_users, "Edit") or _find_btn_by_label(r2, "Edit")
+        if not edit_btn:
+            return {"ok": False, "detail": "زر Edit غير موجود في واجهة اليوزر منجر"}
+        r_edit = click_btn(edit_btn)
+        label_map = {"enable": "Enable", "disable": "Disable", "remove": "Remove"}
+        act_btn = _find_btn_by_label(r_edit, label_map[action])
+        if not act_btn:
+            return {"ok": False, "detail": f"زر {label_map[action]} غير متاح في واجهة اليوزر منجر"}
+        click_btn(act_btn)
+        return {"ok": True, "detail": f"تم تنفيذ ({label_map[action]}) للمستخدم {target_username} بنجاح"}
+    finally:
+        logout()

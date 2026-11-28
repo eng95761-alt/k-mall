@@ -109,8 +109,8 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         </div>
 
-        {/* Tab Navigation */}
-        <div className="flex space-x-1 space-x-reverse overflow-x-auto py-2 no-scrollbar border-t border-slate-800/60">
+        {/* Tab Navigation (Desktop/Tablet) */}
+        <div className="hidden md:flex space-x-1 space-x-reverse overflow-x-auto py-2 no-scrollbar border-t border-slate-800/60">
           {tabs.map((tab) => {
             const Icon = tab.icon
             const active = activeTab === tab.id
