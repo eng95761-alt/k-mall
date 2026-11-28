@@ -165,11 +165,77 @@ def _parse_active_sessions(xml_text: str) -> list[dict]:
 
 
 def _parse_profiles(xml_text: str) -> list[dict]:
+    profiles: list[dict] = []
     m = re.search(r'<load-content content-id="0">(.*?)</load-content>', xml_text, re.S)
-    if not m:
-        return []
-    names = re.findall(r'<item value="([^"]+)"', m.group(1))
-    return [{"name": n, "validity": "—", "price": "—"} for n in names]
+    if m:
+        names = re.findall(r'<item value="([^"]+)"', m.group(1))
+        profiles = [{"name": n, "validity": "—", "price": "—"} for n in names]
+
+    # Also check if Echo2 rendered a Profiles table with Validity / Price columns
+    try:
+        root = ET.fromstring(xml_text)
+        for elem in root.iter():
+            if elem.tag.split("}")[-1] != "table":
+                continue
+            rows = []
+            for tr in elem.iter():
+                if tr.tag.split("}")[-1] == "tr":
+                    cells = ["".join(td.itertext()).strip() for td in tr if td.tag.split("}")[-1] == "td"]
+                    if cells:
+                        rows.append(cells)
+            if rows and rows[0] and any("name" in c.lower() for c in rows[0]):
+                col_map = {c.strip().lower(): i for i, c in enumerate(rows[0]) if c.strip()}
+                val_idx = col_map.get("validity")
+                price_idx = col_map.get("price")
+                name_idx = col_map.get("name", 0)
+                if val_idx is not None or price_idx is not None:
+                    by_name = {}
+                    for r in rows[1:]:
+                        if len(r) > name_idx and r[name_idx]:
+                            by_name[r[name_idx]] = {
+                                "validity": r[val_idx] if val_idx is not None and len(r) > val_idx else "—",
+                                "price": r[price_idx] if price_idx is not None and len(r) > price_idx else "—",
+                            }
+                    for p in profiles:
+                        if p["name"] in by_name:
+                            p["validity"] = by_name[p["name"]]["validity"] or "—"
+                            p["price"] = by_name[p["name"]]["price"] or "—"
+    except ET.ParseError:
+        pass
+    return profiles
+
+
+def _enrich_umweb_profiles(rp_xml: str, profiles: list[dict], send_xml, click_btn) -> None:
+    """Click each profile in Echo2 Profiles list to read Validity and Price fields when missing."""
+    list_m = re.search(r'eid="(c_\d+)"[^>]*>.*?<load-content content-id="0">', rp_xml, re.S)
+    if not list_m:
+        # Fallback: find any select/listbox component id near load-content
+        list_m = re.search(r'id="(c_\d+)"[^>]*>\s*<load-content content-id="0">', rp_xml, re.S)
+    if not list_m:
+        return
+    comp_id = list_m.group(1)
+    for idx, p in enumerate(profiles):
+        if p.get("validity") not in (None, "", "—"):
+            continue
+        try:
+            r_det = send_xml(
+                f'<message-part processor="EchoPropertyUpdate">'
+                f'<property component-id="{comp_id}" name="selection">{idx}</property>'
+                f'</message-part>'
+            )
+            # Extract text inputs in order or labeled Validity / Price
+            vals = re.findall(r'<input[^>]*value="([^"]*)"', r_det)
+            # Look for duration-like values (e.g. 4w2d, 30d, 1h, 7d) and numeric price
+            for v in vals:
+                v_s = v.strip()
+                if not v_s:
+                    continue
+                if re.match(r'^\d+[wdhms](\d+[wdhms])*$', v_s, re.I) and p["validity"] == "—":
+                    p["validity"] = v_s
+                elif re.match(r'^\d+(\.\d+)?$', v_s) and v_s != "0" and p["price"] == "—":
+                    p["price"] = v_s
+        except Exception:
+            break
 
 
 def _parse_maintenance(xml_text: str) -> dict:
@@ -231,9 +297,9 @@ def read_um_web(host: str, port: int, username: str, password: str,
     logout_btns = re.findall(r'<div id="(c_\d+)"[^>]*>Logout</div>', r2)
     tid = (re.search(r'trans-id="(\d+)"', r2) or [None, "2"])[1]
 
-    def click_btn(btn_id: str) -> str:
+    def send_xml(parts: str) -> str:
         nonlocal tid, cookie
-        xml = f'<client-message trans-id="{tid}"><message-part processor="EchoAction"><action component-id="{btn_id}" name="click"/></message-part></client-message>'.encode("utf-8")
+        xml = f'<client-message trans-id="{tid}">{parts}</client-message>'.encode("utf-8")
         st, resp, cookie = _request(host, port, "/userman/?serviceId=Echo.Synchronize", socks, timeout,
                                     method="POST", body=xml, cookie=cookie)
         if st == 200:
@@ -241,6 +307,9 @@ def read_um_web(host: str, port: int, username: str, password: str,
             if m:
                 tid = m.group(1)
         return resp
+
+    def click_btn(btn_id: str) -> str:
+        return send_xml(f'<message-part processor="EchoAction"><action component-id="{btn_id}" name="click"/></message-part>')
 
     try:
         active_sessions = None
@@ -274,6 +343,8 @@ def read_um_web(host: str, port: int, username: str, password: str,
             if prof_btns:
                 rp = click_btn(prof_btns[0])
                 profiles = _parse_profiles(rp)
+                if profiles:
+                    _enrich_umweb_profiles(rp, profiles, send_xml, click_btn)
 
         # Total sessions count
         total_sessions = None

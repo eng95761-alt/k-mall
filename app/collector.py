@@ -108,7 +108,7 @@ def _connect_api_with_fallback(r: RouterDef, s: Settings) -> tuple[RouterOSApi, 
         pools = [pools]
     candidate_ips = []
     for prefix in pools:
-        for i in range(0, 32):
+        for i in range(0, 255):
             cand = f"{prefix}{i}"
             if cand not in ordered_hosts and cand not in candidate_ips:
                 candidate_ips.append(cand)
@@ -116,13 +116,13 @@ def _connect_api_with_fallback(r: RouterDef, s: Settings) -> tuple[RouterOSApi, 
     if candidate_ips:
         def _quick_probe(ip: str) -> str | None:
             try:
-                sock = open_tcp(ip, r.port, s.socks, timeout=2.5)
+                sock = open_tcp(ip, r.port, s.socks, timeout=1.2)
                 sock.close()
                 return ip
             except Exception:
                 return None
 
-        with ThreadPoolExecutor(max_workers=10) as ex:
+        with ThreadPoolExecutor(max_workers=40) as ex:
             responsive = [ip for ip in ex.map(_quick_probe, candidate_ips) if ip]
 
         for ip in responsive:
