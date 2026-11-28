@@ -321,6 +321,15 @@ export const VoucherStudioTab: React.FC<VoucherStudioTabProps> = ({
           </div>
 
           <form onSubmit={(e) => handleGenerate(e, true)} className="space-y-4">
+            {!allowWrites && (
+              <div className="px-4 py-2.5 rounded-xl border bg-amber-950/50 border-amber-800/80 text-amber-200 text-xs flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 text-amber-400" />
+                <span>
+                  الوضع الحالي <strong>قراءة فقط (ALLOW_ROUTER_WRITES=false)</strong> — يمكنك توليد وطباعة الكروت محلياً، وللرفع التلقائي للراوتر غيّر <code className="font-mono bg-black/40 px-1 rounded">ALLOW_ROUTER_WRITES=true</code> في Render.
+                </span>
+              </div>
+            )}
+
             {toast && (
               <div
                 className={`px-4 py-2.5 rounded-xl border text-xs font-medium flex items-center justify-between ${
@@ -377,9 +386,9 @@ export const VoucherStudioTab: React.FC<VoucherStudioTabProps> = ({
                   lang="en"
                   maxLength={8}
                   value={prefix}
-                  onChange={(e) => setPrefix(e.target.value.replace(/[^A-Za-z0-9_-]/g, '').toUpperCase())}
-                  placeholder="KM"
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs font-mono text-slate-200 uppercase focus:outline-none focus:border-cyan-500 text-left"
+                  onChange={(e) => setPrefix(e.target.value.replace(/[^A-Za-z0-9_-]/g, ''))}
+                  placeholder="km"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs font-mono text-slate-200 focus:outline-none focus:border-cyan-500 text-left"
                 />
               </div>
 
