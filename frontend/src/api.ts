@@ -177,8 +177,20 @@ export const api = {
     const res = await request<any>(`/vouchers/batches/${batchId}`)
     return { batch: res.batch || res, cards: res.cards || [] }
   },
-  getBatchPdfUrl: (batchId: number, cols = 5, rows = 5) =>
-    `${API_BASE}/vouchers/batches/${batchId}/pdf?cols=${cols}&rows=${rows}`,
+  getBatchPdfUrl: (
+    batchId: number,
+    cols = 5,
+    rows = 5,
+    opts?: { brand_title?: string; user_label?: string; pass_label?: string; footer_text?: string; login_url?: string }
+  ) => {
+    const params = new URLSearchParams({ cols: String(cols), rows: String(rows) })
+    if (opts?.brand_title) params.set('brand_title', opts.brand_title)
+    if (opts?.user_label) params.set('user_label', opts.user_label)
+    if (opts?.pass_label) params.set('pass_label', opts.pass_label)
+    if (opts?.footer_text) params.set('footer_text', opts.footer_text)
+    if (opts?.login_url) params.set('login_url', opts.login_url)
+    return `${API_BASE}/vouchers/batches/${batchId}/pdf?${params.toString()}`
+  },
   generateBatch: async (data: {
     router_id: string
     profile_name: string

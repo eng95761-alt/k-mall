@@ -44,6 +44,38 @@ export const VoucherStudioTab: React.FC<VoucherStudioTabProps> = ({
   const [userLen, setUserLen] = useState<number>(6)
   const [passLen, setPassLen] = useState<number>(6)
   const [generating, setGenerating] = useState(false)
+  const [pushingBatchId, setPushingBatchId] = useState<number | null>(null)
+  const [toast, setToast] = useState<{ ok: boolean; text: string } | null>(null)
+
+  // Customizable card texts (saved in localStorage)
+  const [cardDesign, setCardDesign] = useState(() => {
+    try {
+      const saved = localStorage.getItem('kmall_card_design')
+      if (saved) return JSON.parse(saved)
+    } catch {
+      // ignore
+    }
+    return {
+      brand_title: 'K-MALL WiFi',
+      user_label: 'USERNAME',
+      pass_label: 'PASSWORD',
+      footer_text: '',
+      login_url: 'http://kmall.wifi/login',
+    }
+  })
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('kmall_card_design', JSON.stringify(cardDesign))
+    } catch {
+      // ignore
+    }
+  }, [cardDesign])
+
+  const showToast = (ok: boolean, text: string) => {
+    setToast({ ok, text })
+    setTimeout(() => setToast(null), 7000)
+  }
 
   // Modal state for viewing cards & printing
   const [viewBatch, setViewBatch] = useState<VoucherBatch | null>(null)
@@ -94,11 +126,11 @@ export const VoucherStudioTab: React.FC<VoucherStudioTabProps> = ({
     loadBatches()
   }, [])
 
-  // Generate batch
-  const handleGenerate = async (e: React.FormEvent) => {
+  // Generate batch (optionally push + enable immediately on router)
+  const handleGenerate = async (e: React.FormEvent, pushImmediately = false) => {
     e.preventDefault()
     if (!selectedProfile) {
-      alert('يرجى اختيار بروفايل من القائمة')
+      showToast(false, 'يرجى اختيار بروفايل من القائمة')
       return
     }
     setGenerating(true)
@@ -114,13 +146,35 @@ export const VoucherStudioTab: React.FC<VoucherStudioTabProps> = ({
         price_iqd: priceIqd,
         notes: `دفعة بروفايل ${selectedProfile} عبر منصة K-Mall`,
       })
-      alert(`تم توليد ${res.count} كرت بنجاح برمز الدفعة: ${res.batch_code}`)
+      if (pushImmediately) {
+        try {
+          const pushRes = await api.pushBatch(res.batch_id, selectedRouterId)
+          showToast(true, `تم إنشاء وتفعيل (${pushRes.pushed}) كرت على الراوتر بنجاح — جاهز للطباعة!`)
+        } catch (pushErr: any) {
+          showToast(false, `تم توليد الدفعة محلياً (${res.batch_code}) لكن تعذر الرفع للراوتر: ${pushErr.message}`)
+        }
+      } else {
+        showToast(true, `تم توليد ${res.count} كرت محلياً برمز ${res.batch_code} (تحتاج للرفع للراوتر لتعمل فعلياً)`)
+      }
       loadBatches()
       handleViewCards(res.batch_id)
     } catch (err: any) {
-      alert(`فشل التوليد: ${err.message}`)
+      showToast(false, `فشل التوليد: ${err.message}`)
     } finally {
       setGenerating(false)
+    }
+  }
+
+  const handlePushBatch = async (batchId: number, routerId: string) => {
+    setPushingBatchId(batchId)
+    try {
+      const res = await api.pushBatch(batchId, routerId)
+      showToast(true, `تم رفع وتفعيل (${res.pushed}) كرت على الراوتر (${routerId}) بنجاح!`)
+      loadBatches()
+    } catch (err: any) {
+      showToast(false, `فشل الرفع للراوتر: ${err.message}`)
+    } finally {
+      setPushingBatchId(null)
     }
   }
 
@@ -135,8 +189,10 @@ export const VoucherStudioTab: React.FC<VoucherStudioTabProps> = ({
       const qrMap: Record<number, string> = {}
       for (const card of res.cards) {
         try {
+          const baseLogin = (cardDesign.login_url || 'http://kmall.wifi/login').trim()
+          const sep = baseLogin.includes('?') ? '&' : '?'
           const qrUrl = await QRCode.toDataURL(
-            `http://kmall.wifi/login?username=${encodeURIComponent(card.username)}&password=${encodeURIComponent(
+            `${baseLogin}${sep}username=${encodeURIComponent(card.username)}&password=${encodeURIComponent(
               card.password || ''
             )}`,
             { width: 120, margin: 1 }
@@ -264,7 +320,22 @@ export const VoucherStudioTab: React.FC<VoucherStudioTabProps> = ({
             </h3>
           </div>
 
-          <form onSubmit={handleGenerate} className="space-y-4">
+          <form onSubmit={(e) => handleGenerate(e, true)} className="space-y-4">
+            {toast && (
+              <div
+                className={`px-4 py-2.5 rounded-xl border text-xs font-medium flex items-center justify-between ${
+                  toast.ok
+                    ? 'bg-emerald-950/70 border-emerald-800 text-emerald-200'
+                    : 'bg-rose-950/70 border-rose-800 text-rose-200'
+                }`}
+              >
+                <span>{toast.text}</span>
+                <button type="button" onClick={() => setToast(null)} className="p-1 hover:opacity-75">
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="block text-xs font-medium text-slate-300 mb-1.5">
@@ -289,22 +360,26 @@ export const VoucherStudioTab: React.FC<VoucherStudioTabProps> = ({
                 >
                   <option value={10}>10 كروت</option>
                   <option value={20}>20 كرت</option>
-                  <option value={50}>50 كرت</option>
-                  <option value={100}>100 كرت</option>
+                  <option value={25}>25 كرت (صفحة A4 كاملة)</option>
+                  <option value={50}>50 كرت (صفحتين A4)</option>
+                  <option value={75}>75 كرت (3 صفحات A4)</option>
+                  <option value={100}>100 كرت (4 صفحات A4)</option>
                 </select>
               </div>
 
               <div>
                 <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                  بادئة الكود (Prefix):
+                  بادئة الكود (Prefix — إنجليزي):
                 </label>
                 <input
                   type="text"
+                  dir="ltr"
+                  lang="en"
                   maxLength={8}
                   value={prefix}
-                  onChange={(e) => setPrefix(e.target.value.toUpperCase())}
+                  onChange={(e) => setPrefix(e.target.value.replace(/[^A-Za-z0-9_-]/g, '').toUpperCase())}
                   placeholder="KM"
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs font-mono text-slate-200 uppercase focus:outline-none focus:border-cyan-500"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs font-mono text-slate-200 uppercase focus:outline-none focus:border-cyan-500 text-left"
                 />
               </div>
 
@@ -314,16 +389,79 @@ export const VoucherStudioTab: React.FC<VoucherStudioTabProps> = ({
                 </label>
                 <input
                   type="number"
+                  dir="ltr"
                   step={500}
                   value={priceIqd}
                   onChange={(e) => setPriceIqd(parseInt(e.target.value) || 0)}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs font-mono text-emerald-400 focus:outline-none focus:border-cyan-500"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs font-mono text-emerald-400 focus:outline-none focus:border-cyan-500 text-left"
                 />
               </div>
             </div>
 
+            {/* Customizable Card Texts */}
+            <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800/80 space-y-3">
+              <div className="text-xs font-bold text-slate-200">تخصيص النصوص المعروضة على الكروت (PDF والطباعة)</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">اسم الشبكة / العنوان (Brand):</label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={cardDesign.brand_title}
+                    onChange={(e) => setCardDesign({ ...cardDesign, brand_title: e.target.value })}
+                    placeholder="K-MALL WiFi"
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-100 text-left"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">رابط الدخول / QR (Login URL):</label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={cardDesign.login_url}
+                    onChange={(e) => setCardDesign({ ...cardDesign, login_url: e.target.value })}
+                    placeholder="http://kmall.wifi/login"
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-100 text-left"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">نص التذييل (اتركه فارغاً لاسم الباقة):</label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={cardDesign.footer_text}
+                    onChange={(e) => setCardDesign({ ...cardDesign, footer_text: e.target.value })}
+                    placeholder="Karbala Mall"
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-100 text-left"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">تسمية اليوزر:</label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={cardDesign.user_label}
+                    onChange={(e) => setCardDesign({ ...cardDesign, user_label: e.target.value })}
+                    placeholder="USERNAME"
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-100 text-left"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">تسمية الباسورد:</label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={cardDesign.pass_label}
+                    onChange={(e) => setCardDesign({ ...cardDesign, pass_label: e.target.value })}
+                    placeholder="PASSWORD"
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-100 text-left"
+                  />
+                </div>
+              </div>
+            </div>
+
             {/* Checkbox settings */}
-            <div className="flex flex-wrap items-center gap-6 pt-2">
+            <div className="flex flex-wrap items-center gap-6 pt-1">
               <label className="flex items-center gap-2 cursor-pointer text-xs text-slate-300">
                 <input
                   type="checkbox"
@@ -348,14 +486,23 @@ export const VoucherStudioTab: React.FC<VoucherStudioTabProps> = ({
               </div>
             </div>
 
-            <div className="pt-2 flex justify-end">
+            <div className="pt-2 flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={(e) => handleGenerate(e, false)}
+                disabled={generating || !selectedProfile}
+                className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-semibold text-xs transition disabled:opacity-50"
+              >
+                <PlusCircle className="w-4 h-4" />
+                <span>توليد كمسودة محلية</span>
+              </button>
               <button
                 type="submit"
                 disabled={generating || !selectedProfile}
-                className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-cyan-600 to-emerald-600 hover:from-cyan-500 hover:to-emerald-500 text-white font-semibold text-xs shadow-lg shadow-cyan-900/30 transition disabled:opacity-50"
+                className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-cyan-600 to-emerald-600 hover:from-cyan-500 hover:to-emerald-500 text-white font-bold text-xs shadow-lg shadow-cyan-900/30 transition disabled:opacity-50"
               >
-                <PlusCircle className="w-4 h-4" />
-                <span>{generating ? 'جاري التوليد...' : 'توليد الدفعة محلياً'}</span>
+                <Send className="w-4 h-4" />
+                <span>{generating ? 'جاري الإنشاء والتفعيل...' : 'إنشاء ورفع للراوتر + تفعيل (Enable)'}</span>
               </button>
             </div>
           </form>
@@ -417,7 +564,18 @@ export const VoucherStudioTab: React.FC<VoucherStudioTabProps> = ({
                       {b.created_at ? new Date(b.created_at).toLocaleString('ar-IQ') : '—'}
                     </td>
                     <td className="p-3">
-                      <div className="flex items-center justify-center gap-2">
+                      <div className="flex flex-wrap items-center justify-center gap-1.5">
+                        {b.status !== 'pushed' && (
+                          <button
+                            onClick={() => handlePushBatch(b.id, b.router_id)}
+                            disabled={pushingBatchId === b.id}
+                            className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-bold flex items-center gap-1 transition disabled:opacity-50"
+                            title="رفع الكروت إلى الراوتر وتفعيلها (Enable)"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            <span>{pushingBatchId === b.id ? 'جاري الرفع...' : 'رفع للراوتر'}</span>
+                          </button>
+                        )}
                         <button
                           onClick={() => handleViewCards(b.id, false)}
                           className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 text-[11px] flex items-center gap-1 transition"
@@ -431,11 +589,11 @@ export const VoucherStudioTab: React.FC<VoucherStudioTabProps> = ({
                           className="px-2.5 py-1 rounded-lg bg-emerald-950/80 hover:bg-emerald-900 border border-emerald-800 text-emerald-300 text-[11px] flex items-center gap-1 transition"
                         >
                           <Printer className="w-3.5 h-3.5" />
-                          <span>طباعة كروت وQR</span>
+                          <span>طباعة</span>
                         </button>
 
                         <a
-                          href={api.getBatchPdfUrl(b.id, 5, 5)}
+                          href={api.getBatchPdfUrl(b.id, 5, 5, cardDesign)}
                           download
                           className="px-2.5 py-1 rounded-lg bg-indigo-950/80 hover:bg-indigo-900 border border-indigo-700 text-indigo-200 text-[11px] flex items-center gap-1 transition font-semibold"
                           title="تحميل ملف PDF مرتب 25 كارت في صفحة A4"
@@ -517,7 +675,7 @@ export const VoucherStudioTab: React.FC<VoucherStudioTabProps> = ({
             <div className="p-4 border-t border-slate-800 flex flex-wrap gap-2 justify-between items-center bg-slate-950/40">
               <div className="flex flex-wrap gap-2">
                 <a
-                  href={api.getBatchPdfUrl(viewBatch.id, 5, 5)}
+                  href={api.getBatchPdfUrl(viewBatch.id, 5, 5, cardDesign)}
                   download
                   className="flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs"
                 >
@@ -580,7 +738,7 @@ export const VoucherStudioTab: React.FC<VoucherStudioTabProps> = ({
                 className="border-2 border-dashed border-slate-400 p-3 rounded-lg flex flex-col justify-between printable-card"
               >
                 <div className="flex items-center justify-between border-b pb-1.5 mb-2 border-slate-300">
-                  <span className="text-xs font-bold text-slate-800">مجمع كربلاء التجاري</span>
+                  <span className="text-xs font-bold text-slate-800">{cardDesign.brand_title || 'K-MALL WiFi'}</span>
                   <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 border text-slate-700">
                     {c.profile_name}
                   </span>
@@ -589,14 +747,14 @@ export const VoucherStudioTab: React.FC<VoucherStudioTabProps> = ({
                 <div className="flex items-center justify-between gap-2">
                   <div className="space-y-1">
                     <div className="text-[11px] text-slate-600 font-mono">
-                      اليوزر: <strong className="text-xs text-black font-mono">{c.username}</strong>
+                      {cardDesign.user_label || 'USERNAME'}: <strong className="text-xs text-black font-mono">{c.username}</strong>
                     </div>
                     <div className="text-[11px] text-slate-600 font-mono">
-                      الباسورد: <strong className="text-xs text-black font-mono">{c.password}</strong>
+                      {cardDesign.pass_label || 'PASSWORD'}: <strong className="text-xs text-black font-mono">{c.password}</strong>
                     </div>
                     {c.price_iqd > 0 && (
                       <div className="text-[11px] font-bold text-emerald-800 font-mono">
-                        السعر: {c.price_iqd.toLocaleString('ar-IQ')} د.ع
+                        {c.price_iqd.toLocaleString('en-US')} IQD
                       </div>
                     )}
                   </div>
@@ -611,7 +769,7 @@ export const VoucherStudioTab: React.FC<VoucherStudioTabProps> = ({
                 </div>
 
                 <div className="text-[9px] text-slate-500 text-center mt-2 border-t pt-1 border-slate-200">
-                  امسح الرمز أو ادخل عبر: kmall.wifi
+                  {cardDesign.footer_text || cardDesign.login_url || 'kmall.wifi'}
                 </div>
               </div>
             ))}

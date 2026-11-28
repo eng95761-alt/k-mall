@@ -31,6 +31,9 @@ def generate_vouchers_pdf(
     cols: int = 5,
     rows: int = 5,
     brand_title: str = "K-MALL WiFi",
+    user_label: str = "USERNAME",
+    pass_label: str = "PASSWORD",
+    footer_text: str = "",
     login_url: str = "http://kmall.wifi/login",
 ) -> bytes:
     """Render a print-ready A4 PDF with `cols * rows` cards per page (default 5x5 = 25)."""
@@ -114,14 +117,14 @@ def generate_vouchers_pdf(
 
         c.setFillColor(colors.HexColor("#64748b"))
         c.setFont("Helvetica", 5.5)
-        c.drawString(text_x, top_y, "USERNAME")
+        c.drawString(text_x, top_y, (user_label or "USERNAME")[:16])
         c.setFillColor(colors.HexColor("#0f172a"))
         c.setFont("Courier-Bold", 8.5 if len(uname) <= 10 else 7.2)
         c.drawString(text_x, top_y - 3.6 * mm, uname)
 
         c.setFillColor(colors.HexColor("#64748b"))
         c.setFont("Helvetica", 5.5)
-        c.drawString(text_x, top_y - 8.0 * mm, "PASSWORD")
+        c.drawString(text_x, top_y - 8.0 * mm, (pass_label or "PASSWORD")[:16])
         c.setFillColor(colors.HexColor("#059669"))
         c.setFont("Courier-Bold", 8.5 if len(pwd) <= 10 else 7.2)
         c.drawString(text_x, top_y - 11.6 * mm, pwd or uname)
@@ -133,7 +136,7 @@ def generate_vouchers_pdf(
 
         c.setFillColor(colors.HexColor("#475569"))
         c.setFont("Helvetica-Bold", 5.5)
-        prof_label = profile_name[:18]
+        prof_label = (footer_text.strip() or profile_name)[:20]
         c.drawString(x + 2 * mm, y + 1.7 * mm, prof_label)
         c.setFont("Helvetica", 5.2)
         c.drawRightString(x + card_w - 2 * mm, y + 1.7 * mm, f"#{idx + 1:02d}")

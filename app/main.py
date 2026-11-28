@@ -1132,6 +1132,11 @@ def export_voucher_batch_pdf(
     batch_id: int,
     cols: int = 5,
     rows: int = 5,
+    brand_title: str = "K-MALL WiFi",
+    user_label: str = "USERNAME",
+    pass_label: str = "PASSWORD",
+    footer_text: str = "",
+    login_url: str = "http://kmall.wifi/login",
     user: dict = Depends(current_user),
 ):
     with SessionLocal() as db:
@@ -1146,6 +1151,11 @@ def export_voucher_batch_pdf(
         price_iqd=b.price_iqd,
         cols=cols,
         rows=rows,
+        brand_title=brand_title,
+        user_label=user_label,
+        pass_label=pass_label,
+        footer_text=footer_text,
+        login_url=login_url,
     )
     filename = f"kmall-{b.batch_code}-{cols}x{rows}.pdf"
     return Response(
