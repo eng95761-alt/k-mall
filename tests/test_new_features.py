@@ -84,6 +84,65 @@ def test_ip_bindings_and_live_sync():
         main.settings.routers = old_routers
 
 
+def test_push_umweb_and_api_no_500():
+    old_routers = list(main.settings.routers)
+    old_flag = main.settings.allow_router_writes
+    old_ru, old_rp = main.settings.router_user, main.settings.router_password
+    main.settings.routers = [
+        RouterDef(id="km3", name="Mall 3", host="192.168.0.249", port=800, method="umweb", um="v6"),
+        RouterDef(id="km222-l009", name="L009", host="172.17.25.1", port=8728, method="api", um="v7"),
+    ]
+    main.settings.allow_router_writes = True
+    main.settings.router_user = "admin"
+    main.settings.router_password = "secret"
+    try:
+        with client() as c:
+            login_as(c)
+            for rid in ("km3", "km222-l009"):
+                b_res = c.post(
+                    "/api/vouchers/batches",
+                    json={
+                        "router_id": rid,
+                        "profile_name": "Monthly",
+                        "count": 2,
+                        "prefix": "gn",
+                        "user_len": 5,
+                        "pass_len": 5,
+                        "digits_only": True,
+                        "price_iqd": 5000,
+                        "notes": "test lowercase push",
+                    },
+                    headers=H,
+                )
+                assert b_res.status_code == 200
+                bid = b_res.json()["id"]
+
+                # Even when underlying um_web/api fails with a non-OSError exception, endpoint must return 502, NEVER 500
+                with patch("app.vouchers.um_web_push_vouchers", side_effect=RuntimeError("boom")), \
+                     patch("app.vouchers._connect_api", side_effect=RuntimeError("boom")):
+                    fail_res = c.post(
+                        f"/api/vouchers/batches/{bid}/push",
+                        json={"approved": True, "confirm_router_id": rid},
+                        headers=H,
+                    )
+                    assert fail_res.status_code == 502
+
+                # And when mocked push succeeds, umweb & api both succeed without AttributeError
+                if rid == "km3":
+                    with patch("app.vouchers.um_web_push_vouchers", return_value=2) as m_um:
+                        ok_res = c.post(
+                            f"/api/vouchers/batches/{bid}/push",
+                            json={"approved": True, "confirm_router_id": rid},
+                            headers=H,
+                        )
+                        assert ok_res.status_code == 200, ok_res.text
+                        m_um.assert_called_once()
+    finally:
+        main.settings.routers = old_routers
+        main.settings.allow_router_writes = old_flag
+        main.settings.router_user, main.settings.router_password = old_ru, old_rp
+
+
 def test_pdf_endpoint_and_user_action():
     old_routers = list(main.settings.routers)
     main.settings.routers = [

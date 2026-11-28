@@ -5,7 +5,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Iterable
 
-from .collector import parse_routeros_dt
+from .collector import _connect_api_with_fallback, parse_routeros_dt
 from .config import RouterDef, Settings
 from .routeros import RouterOSApi, RouterOSError, WritesDisabled, _attrs
 from .um_web import UMWebError, um_web_push_vouchers, um_web_user_action
@@ -77,14 +77,16 @@ def _connect_api(r: RouterDef, s: Settings, allow_writes: bool = False) -> Route
         raise RouterOSError(f"الراوتر {r.name} لا يدعم API (حالته: {r.method})")
     if not (s.router_user and s.router_password):
         raise RouterOSError("بيانات دخول RouterOS API غير مضبوطة")
-    hosts = [r.host] + [h for h in r.alt_hosts if h != r.host]
-    last_err = None
-    for h in hosts:
-        try:
-            return RouterOSApi(h, r.port, s.router_user, s.router_password, s.socks, allow_writes=allow_writes)
-        except Exception as e:
-            last_err = e
-    raise last_err
+    api, _, _ = _connect_api_with_fallback(r, s, allow_writes=allow_writes)
+    return api
+
+
+def _umweb_creds(r: RouterDef, s: Settings) -> tuple[str, str]:
+    u = getattr(r, "web_user", None) or getattr(s, "um_web_user", None) or s.router_user or ""
+    p = getattr(r, "web_password", None) or getattr(s, "um_web_password", None) or s.router_password or ""
+    if not (u and p):
+        raise RouterOSError("بيانات دخول واجهة User Manager Web غير مضبوطة")
+    return u, p
 
 
 def push_vouchers_to_router(
@@ -97,10 +99,7 @@ def push_vouchers_to_router(
     if r.method == "umweb":
         if not s.allow_router_writes:
             raise WritesDisabled("الكتابة على الراوترات معطلة (ALLOW_ROUTER_WRITES=false)")
-        u = r.web_user or s.um_web_user or s.router_user
-        p = r.web_password or s.um_web_password or s.router_password
-        if not (u and p):
-            raise RouterOSError("بيانات دخول واجهة User Manager Web غير مضبوطة")
+        u, p = _umweb_creds(r, s)
         pushed = um_web_push_vouchers(r.host, r.port, u, p, cards, profile_name, socks=s.socks)
         return pushed, None
 
@@ -174,10 +173,7 @@ def manage_hotspot_user(
         raise WritesDisabled("الكتابة على الراوترات معطلة (ALLOW_ROUTER_WRITES=false)")
 
     if r.method == "umweb":
-        u = r.web_user or s.um_web_user or s.router_user
-        p = r.web_password or s.um_web_password or s.router_password
-        if not (u and p):
-            raise RouterOSError("بيانات دخول واجهة User Manager Web غير مضبوطة")
+        u, p = _umweb_creds(r, s)
         return um_web_user_action(r.host, r.port, u, p, target_username, action, socks=s.socks)
 
     with _connect_api(r, s, allow_writes=True) as api:

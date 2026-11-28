@@ -206,34 +206,55 @@ def _parse_profiles(xml_text: str) -> list[dict]:
 
 
 def _enrich_umweb_profiles(rp_xml: str, profiles: list[dict], send_xml, click_btn) -> None:
-    """Click each profile in Echo2 Profiles list to read Validity and Price fields when missing."""
-    list_m = re.search(r'eid="(c_\d+)"[^>]*>.*?<load-content content-id="0">', rp_xml, re.S)
-    if not list_m:
-        # Fallback: find any select/listbox component id near load-content
-        list_m = re.search(r'id="(c_\d+)"[^>]*>\s*<load-content content-id="0">', rp_xml, re.S)
-    if not list_m:
+    """Select each profile in Echo2 Profiles list to read exact Validity, Uptime Limit, and Price."""
+    eid_m = re.search(r'<init[^>]*content-id="0"[^>]*eid="(c_\d+)"', rp_xml)
+    if not eid_m:
         return
-    comp_id = list_m.group(1)
-    for idx, p in enumerate(profiles):
-        if p.get("validity") not in (None, "", "—"):
-            continue
+    comp_id = eid_m.group(1)
+
+    val_m = re.search(r'>Validity:</td>.*?<input id="(c_\d+)"([^>]*)>', rp_xml, re.S)
+    price_m = re.search(r'>Price:</td>.*?<input id="(c_\d+)"([^>]*)>', rp_xml, re.S)
+    val_eid = val_m.group(1) if val_m else None
+    price_eid = price_m.group(1) if price_m else None
+
+    # Index 0 is already loaded in rp_xml
+    if profiles:
+        if val_m:
+            v0 = re.search(r'value="([^"]*)"', val_m.group(2))
+            if v0 and v0.group(1).strip():
+                profiles[0]["validity"] = v0.group(1).strip()
+        if profiles[0].get("validity") in (None, "", "—"):
+            up_m = re.search(r'Uptime Limit:\s*([^<]+)<', rp_xml)
+            if up_m and up_m.group(1).strip():
+                profiles[0]["validity"] = up_m.group(1).strip()
+        if price_m:
+            p0 = re.search(r'value="([^"]*)"', price_m.group(2))
+            if p0 and p0.group(1).strip() not in ("", "0", "0.00"):
+                profiles[0]["price"] = p0.group(1).strip()
+
+    for idx in range(1, len(profiles)):
+        p = profiles[idx]
         try:
             r_det = send_xml(
                 f'<message-part processor="EchoPropertyUpdate">'
-                f'<property component-id="{comp_id}" name="selection">{idx}</property>'
+                f'<property component-id="{comp_id}" name="selection"><item index="{idx}"/></property>'
+                f'</message-part>'
+                f'<message-part processor="EchoAction">'
+                f'<action component-id="{comp_id}" name="action"/>'
                 f'</message-part>'
             )
-            # Extract text inputs in order or labeled Validity / Price
-            vals = re.findall(r'<input[^>]*value="([^"]*)"', r_det)
-            # Look for duration-like values (e.g. 4w2d, 30d, 1h, 7d) and numeric price
-            for v in vals:
-                v_s = v.strip()
-                if not v_s:
-                    continue
-                if re.match(r'^\d+[wdhms](\d+[wdhms])*$', v_s, re.I) and p["validity"] == "—":
-                    p["validity"] = v_s
-                elif re.match(r'^\d+(\.\d+)?$', v_s) and v_s != "0" and p["price"] == "—":
-                    p["price"] = v_s
+            if val_eid:
+                sv = re.search(rf'<item eid="{re.escape(val_eid)}" text="([^"]*)"', r_det)
+                if sv and sv.group(1).strip():
+                    p["validity"] = sv.group(1).strip()
+            if p.get("validity") in (None, "", "—"):
+                up_m = re.search(r'Uptime Limit:\s*([^<]+)<', r_det)
+                if up_m and up_m.group(1).strip():
+                    p["validity"] = up_m.group(1).strip()
+            if price_eid:
+                sp = re.search(rf'<item eid="{re.escape(price_eid)}" text="([^"]*)"', r_det)
+                if sp and sp.group(1).strip() not in ("", "0", "0.00"):
+                    p["price"] = sp.group(1).strip()
         except Exception:
             break
 
@@ -336,9 +357,9 @@ def read_um_web(host: str, port: int, username: str, password: str,
                 active_rows = _parse_active_sessions(ra)
         active_names = {s["user"] for s in active_rows}
 
-        # Profiles list (skip on heavy routers during background checks unless full_sync or fast)
+        # Profiles list (read on first sync or whenever fast enough over BTH)
         profiles: list[dict] = []
-        if full_sync or (time.monotonic() - t0) < 6.0:
+        if full_sync or (time.monotonic() - t0) < 16.0:
             prof_btns = re.findall(r'<div id="(c_\d+)"[^>]*>Profiles</div>', r2)
             if prof_btns:
                 rp = click_btn(prof_btns[0])
@@ -578,26 +599,55 @@ def _find_btn_by_label(xml_text: str, label: str) -> str | None:
     return m2.group(1) if m2 else None
 
 
-def _find_row_checkbox(xml_text: str, target_username: str) -> str | None:
-    """Find the Echo2 checkbox component ID in the table row containing target_username."""
+def _find_menu_eid_and_path(xml_text: str, parent_label: str, child_label: str) -> tuple[str | None, str | None]:
+    """Find ExtrasMenu eid and dot-index path (e.g. '0.0' for Add->One, '1.1' for Edit->Enable)."""
+    m = re.search(r'<message-part processor="ExtrasMenu\.MessageProcessor">(.*?)</message-part>', xml_text, re.S)
+    if not m:
+        return None, None
+    try:
+        root = ET.fromstring(f"<wrap>{m.group(1)}</wrap>")
+    except ET.ParseError:
+        return None, None
+    init_el = root.find("init")
+    if init_el is None:
+        return None, None
+    eid = init_el.attrib.get("eid")
+    top_menu = init_el.find("menu")
+    if top_menu is None:
+        return eid, None
+    for i, item in enumerate(list(top_menu)):
+        if item.tag == "menu" and item.attrib.get("text", "").lower() == parent_label.lower():
+            for j, sub in enumerate(list(item)):
+                if sub.attrib.get("text", "").lower() == child_label.lower():
+                    return eid, f"{i}.{j}"
+    return eid, None
+
+
+def _find_table_and_row_idx(xml_text: str, target_username: str) -> tuple[str | None, int | None]:
+    """Find EchoTable component ID and 0-based data row index containing target_username."""
     try:
         root = ET.fromstring(xml_text)
     except ET.ParseError:
-        return None
-    for tr in root.iter():
-        if tr.tag.split("}")[-1] != "tr":
+        return None, None
+    for elem in root.iter():
+        if elem.tag.split("}")[-1] != "table":
             continue
-        row_text = "".join(tr.itertext())
-        if target_username not in row_text:
+        table_id = elem.attrib.get("id")
+        if not table_id or table_id.endswith("_table"):
             continue
-        for elem in tr.iter():
-            tag = elem.tag.split("}")[-1]
-            if tag == "input" and elem.attrib.get("type") == "checkbox" and elem.attrib.get("id"):
-                return elem.attrib["id"]
-            if tag in ("div", "span", "td") and elem.attrib.get("id", "").startswith("c_"):
-                if "checkbox" in elem.attrib.get("class", "").lower():
-                    return elem.attrib["id"]
-    return None
+        data_idx = 0
+        for tr in elem.iter():
+            if tr.tag.split("}")[-1] != "tr":
+                continue
+            tr_id = tr.attrib.get("id", "")
+            if "_tr_header" in tr_id or not tr_id:
+                continue
+            row_text = "".join(tr.itertext())
+            if target_username in row_text:
+                m_idx = re.search(r'_tr_(\d+)$', tr_id)
+                return table_id, (int(m_idx.group(1)) if m_idx else data_idx)
+            data_idx += 1
+    return None, None
 
 
 def um_web_push_vouchers(
@@ -610,68 +660,81 @@ def um_web_push_vouchers(
     socks: tuple[str, int] | None = None,
     timeout: float = 35.0,
 ) -> int:
-    """Create vouchers via Echo2 /userman web UI and ensure they are Enabled before printing."""
+    """Create vouchers via Echo2 /userman web UI (Add -> One) and ensure they are Enabled."""
     r2, send_xml, click_btn, logout = _echo2_login(host, port, username, password, socks, timeout)
     pushed = 0
     try:
         users_btn = _find_btn_by_label(r2, "Users")
         page_xml = click_btn(users_btn) if users_btn else r2
+        menu_eid, add_one_path = _find_menu_eid_and_path(page_xml, "Add", "One")
+        if not (menu_eid and add_one_path):
+            menu_eid, add_one_path = _find_menu_eid_and_path(r2, "Add", "One")
+        if not (menu_eid and add_one_path):
+            raise UMWebError("قائمة Add -> One غير موجودة في واجهة User Manager")
+
+        _, enable_path = _find_menu_eid_and_path(page_xml, "Edit", "Enable")
+        if not enable_path:
+            _, enable_path = _find_menu_eid_and_path(r2, "Edit", "Enable")
 
         for card in cards:
             if getattr(card, "pushed_to_router", False):
                 continue
-            add_btn = _find_btn_by_label(page_xml, "Add") or _find_btn_by_label(r2, "Add")
-            if not add_btn:
-                raise UMWebError("زر Add غير موجود في واجهة User Manager")
-            r_add = click_btn(add_btn)
-            one_btn = _find_btn_by_label(r_add, "One")
-            r_form = click_btn(one_btn) if one_btn else r_add
+            r_form = send_xml(
+                f'<message-part processor="EchoAction">'
+                f'<action component-id="{menu_eid}" name="select" value="{add_one_path}"/>'
+                f'</message-part>'
+            )
 
-            inputs = re.findall(r'<input id="(c_\d+)"[^>]*type="(?:text|password)"', r_form)
-            if len(inputs) < 2:
-                raise UMWebError("نموذج إضافة المستخدم في /userman غير متوقع")
-            u_inp, p_inp = inputs[0], inputs[1]
+            u_m = re.search(r'>Username:</td>.*?<input id="(c_\d+)"', r_form, re.S)
+            p_m = re.search(r'>Password:</td>.*?<input id="(c_\d+)"', r_form, re.S)
+            if not (u_m and p_m):
+                inputs = re.findall(r'<input id="(c_\d+)"[^>]*type="(?:text|password)"', r_form)
+                if len(inputs) < 2:
+                    raise UMWebError("نموذج إضافة المستخدم في /userman غير متوقع")
+                u_inp, p_inp = inputs[0], inputs[1]
+            else:
+                u_inp, p_inp = u_m.group(1), p_m.group(1)
 
             props = [
                 f'<property component-id="{u_inp}" name="text">{escape(card.username)}</property>',
                 f'<property component-id="{p_inp}" name="text">{escape(card.password)}</property>',
             ]
 
-            # Select profile if dropdown exists in form
-            sel_m = re.search(r'<select id="(c_\d+)"[^>]*>(.*?)</select>', r_form, re.S)
-            if sel_m and profile_name:
-                sel_id, sel_body = sel_m.group(1), sel_m.group(2)
-                opts = re.findall(r'<option[^>]*value="(\d+)"[^>]*>([^<]+)</option>', sel_body)
-                for opt_val, opt_label in opts:
-                    if opt_label.strip() == profile_name.strip():
-                        props.append(f'<property component-id="{sel_id}" name="selection">{escape(opt_val)}</property>')
+            # Match Assign profile dropdown (content-id="2" or last list component)
+            lc_m = re.search(r'<load-content content-id="2">(.*?)</load-content>', r_form, re.S)
+            lc_eid_m = re.search(r'<init[^>]*content-id="2"[^>]*eid="(c_\d+)"', r_form)
+            if lc_m and lc_eid_m and profile_name:
+                items = re.findall(r'<item value="([^"]+)"', lc_m.group(1))
+                for idx_p, label in enumerate(items):
+                    clean_l = label.strip()
+                    if clean_l == profile_name.strip() or clean_l.startswith(f"{profile_name.strip()} ("):
+                        props.append(
+                            f'<property component-id="{lc_eid_m.group(1)}" name="selection">'
+                            f'<item index="{idx_p}"/></property>'
+                        )
                         break
 
             save_btn = _find_btn_by_label(r_form, "Add") or _find_btn_by_label(r_form, "Save")
             if not save_btn:
-                raise UMWebError("زر الحفظ في نموذج إضافة الكرت غير موجود")
+                raise UMWebError("زر Add غير موجود في نموذج إضافة الكرت")
 
             r_saved = send_xml(
                 f'<message-part processor="EchoPropertyUpdate">{"".join(props)}</message-part>'
                 f'<message-part processor="EchoAction"><action component-id="{save_btn}" name="click"/></message-part>'
             )
 
-            # Explicitly click Enable on the newly created user (as required before printing)
-            cb_id = _find_row_checkbox(r_saved, card.username)
-            if cb_id:
-                send_xml(
-                    f'<message-part processor="EchoPropertyUpdate">'
-                    f'<property component-id="{cb_id}" name="selected" value="true"/>'
-                    f'</message-part>'
-                )
-                edit_btn = _find_btn_by_label(r_saved, "Edit") or _find_btn_by_label(page_xml, "Edit")
-                if edit_btn:
-                    r_edit = click_btn(edit_btn)
-                    en_btn = _find_btn_by_label(r_edit, "Enable")
-                    if en_btn:
-                        page_xml = click_btn(en_btn)
-                    else:
-                        page_xml = r_saved
+            # Explicitly click Edit -> Enable on the newly added row if visible
+            if enable_path:
+                t_eid, row_idx = _find_table_and_row_idx(r_saved, card.username)
+                if t_eid is not None and row_idx is not None:
+                    page_xml = send_xml(
+                        f'<message-part processor="EchoPropertyUpdate">'
+                        f'<property component-id="{t_eid}" name="selection"><row index="{row_idx}"/></property>'
+                        f'</message-part>'
+                        f'<message-part processor="EchoAction">'
+                        f'<action component-id="{menu_eid}" name="select" value="{enable_path}"/>'
+                        f'</message-part>'
+                    )
                 else:
                     page_xml = r_saved
             else:
@@ -705,54 +768,61 @@ def um_web_user_action(
             if not asess_m:
                 return {"ok": False, "detail": "لا توجد جلسات نشطة حالياً"}
             r_list = click_btn(asess_m.group(1))
-            cb_id = _find_row_checkbox(r_list, target_username)
-            if not cb_id:
+            t_eid, row_idx = _find_table_and_row_idx(r_list, target_username)
+            if t_eid is None or row_idx is None:
                 return {"ok": False, "detail": f"المستخدم {target_username} غير متصل حالياً"}
-            send_xml(
-                f'<message-part processor="EchoPropertyUpdate">'
-                f'<property component-id="{cb_id}" name="selected" value="true"/>'
-                f'</message-part>'
-            )
-            close_btn = _find_btn_by_label(r_list, "Close") or _find_btn_by_label(r_list, "Remove")
-            if close_btn:
-                click_btn(close_btn)
+            menu_eid, close_path = _find_menu_eid_and_path(r_list, "Edit", "Remove")
+            if menu_eid and close_path:
+                send_xml(
+                    f'<message-part processor="EchoPropertyUpdate">'
+                    f'<property component-id="{t_eid}" name="selection"><row index="{row_idx}"/></property>'
+                    f'</message-part>'
+                    f'<message-part processor="EchoAction">'
+                    f'<action component-id="{menu_eid}" name="select" value="{close_path}"/>'
+                    f'</message-part>'
+                )
                 return {"ok": True, "detail": f"تم قطع اتصال {target_username} عبر واجهة اليوزر منجر"}
-            return {"ok": False, "detail": "لم يتم العثور على زر قطع الجلسة في واجهة الويب"}
+            return {"ok": False, "detail": "لم يتم العثور على أمر إنهاء الجلسة في واجهة الويب"}
 
         users_btn = _find_btn_by_label(r2, "Users")
         r_users = click_btn(users_btn) if users_btn else r2
-        cb_id = _find_row_checkbox(r_users, target_username)
+        menu_eid, _ = _find_menu_eid_and_path(r_users, "Edit", "Enable")
+        if not menu_eid:
+            menu_eid, _ = _find_menu_eid_and_path(r2, "Edit", "Enable")
+
+        t_eid, row_idx = _find_table_and_row_idx(r_users, target_username)
 
         # Try search box if user is not on page 0
-        if not cb_id:
-            search_inp = re.findall(r'<input id="(c_\d+)"[^>]*type="text"', r_users)
-            search_btn = _find_btn_by_label(r_users, "Search")
+        if t_eid is None or row_idx is None:
+            search_inp = re.search(r'<input id="(c_\d+)"[^>]*title="Search"', r_users)
+            search_btn = re.search(r'<div id="(c_\d+)"[^>]*title="Search"', r_users)
             if search_inp and search_btn:
                 r_users = send_xml(
                     f'<message-part processor="EchoPropertyUpdate">'
-                    f'<property component-id="{search_inp[0]}" name="text">{escape(target_username)}</property>'
+                    f'<property component-id="{search_inp.group(1)}" name="text">{escape(target_username)}</property>'
                     f'</message-part>'
-                    f'<message-part processor="EchoAction"><action component-id="{search_btn}" name="click"/></message-part>'
+                    f'<message-part processor="EchoAction"><action component-id="{search_btn.group(1)}" name="click"/></message-part>'
                 )
-                cb_id = _find_row_checkbox(r_users, target_username)
+                t_eid, row_idx = _find_table_and_row_idx(r_users, target_username)
 
-        if not cb_id:
+        if t_eid is None or row_idx is None:
             return {"ok": False, "detail": f"لم يتم العثور على المستخدم {target_username} في قائمة اليوزر منجر"}
+
+        label_map = {"enable": "Enable", "disable": "Disable", "remove": "Remove"}
+        _, act_path = _find_menu_eid_and_path(r_users, "Edit", label_map[action])
+        if not act_path:
+            _, act_path = _find_menu_eid_and_path(r2, "Edit", label_map[action])
+        if not (menu_eid and act_path):
+            return {"ok": False, "detail": f"أمر {label_map[action]} غير متاح في واجهة اليوزر منجر"}
 
         send_xml(
             f'<message-part processor="EchoPropertyUpdate">'
-            f'<property component-id="{cb_id}" name="selected" value="true"/>'
+            f'<property component-id="{t_eid}" name="selection"><row index="{row_idx}"/></property>'
+            f'</message-part>'
+            f'<message-part processor="EchoAction">'
+            f'<action component-id="{menu_eid}" name="select" value="{act_path}"/>'
             f'</message-part>'
         )
-        edit_btn = _find_btn_by_label(r_users, "Edit") or _find_btn_by_label(r2, "Edit")
-        if not edit_btn:
-            return {"ok": False, "detail": "زر Edit غير موجود في واجهة اليوزر منجر"}
-        r_edit = click_btn(edit_btn)
-        label_map = {"enable": "Enable", "disable": "Disable", "remove": "Remove"}
-        act_btn = _find_btn_by_label(r_edit, label_map[action])
-        if not act_btn:
-            return {"ok": False, "detail": f"زر {label_map[action]} غير متاح في واجهة اليوزر منجر"}
-        click_btn(act_btn)
         return {"ok": True, "detail": f"تم تنفيذ ({label_map[action]}) للمستخدم {target_username} بنجاح"}
     finally:
         logout()

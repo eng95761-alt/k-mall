@@ -80,7 +80,7 @@ def _socks_alive(socks: tuple[str, int] | None) -> bool:
         return False
 
 
-def _connect_api_with_fallback(r: RouterDef, s: Settings) -> tuple[RouterOSApi, float, str]:
+def _connect_api_with_fallback(r: RouterDef, s: Settings, allow_writes: bool = False) -> tuple[RouterOSApi, float, str]:
     # Candidates list: cached dynamic IP first, then primary host, then alt_hosts
     dyn = _DYNAMIC_ROUTER_IPS.get(r.id)
     ordered_hosts = []
@@ -96,7 +96,7 @@ def _connect_api_with_fallback(r: RouterDef, s: Settings) -> tuple[RouterOSApi, 
     for h in ordered_hosts:
         t0 = time.monotonic()
         try:
-            api = RouterOSApi(h, r.port, s.router_user, s.router_password, s.socks, timeout=5.5)
+            api = RouterOSApi(h, r.port, s.router_user, s.router_password, s.socks, timeout=10.0, allow_writes=allow_writes)
             _DYNAMIC_ROUTER_IPS[r.id] = h
             return api, round((time.monotonic() - t0) * 1000, 1), h
         except Exception as e:
@@ -108,7 +108,7 @@ def _connect_api_with_fallback(r: RouterDef, s: Settings) -> tuple[RouterOSApi, 
         pools = [pools]
     candidate_ips = []
     for prefix in pools:
-        for i in range(0, 255):
+        for i in range(0, 36):
             cand = f"{prefix}{i}"
             if cand not in ordered_hosts and cand not in candidate_ips:
                 candidate_ips.append(cand)
@@ -116,25 +116,27 @@ def _connect_api_with_fallback(r: RouterDef, s: Settings) -> tuple[RouterOSApi, 
     if candidate_ips:
         def _quick_probe(ip: str) -> str | None:
             try:
-                sock = open_tcp(ip, r.port, s.socks, timeout=1.2)
+                sock = open_tcp(ip, r.port, s.socks, timeout=2.0)
                 sock.close()
                 return ip
             except Exception:
                 return None
 
-        with ThreadPoolExecutor(max_workers=40) as ex:
+        with ThreadPoolExecutor(max_workers=8) as ex:
             responsive = [ip for ip in ex.map(_quick_probe, candidate_ips) if ip]
 
         for ip in responsive:
             t0 = time.monotonic()
             try:
-                api = RouterOSApi(ip, r.port, s.router_user, s.router_password, s.socks, timeout=5.5)
+                api = RouterOSApi(ip, r.port, s.router_user, s.router_password, s.socks, timeout=10.0, allow_writes=allow_writes)
                 _DYNAMIC_ROUTER_IPS[r.id] = ip
                 log.info(f"Auto-discovered dynamic PPPoE IP for {r.id}: {ip}")
                 return api, round((time.monotonic() - t0) * 1000, 1), ip
             except Exception as e:
                 last_err = e
 
+    if last_err is None:
+        raise RouterOSError(f"no reachable host for {r.id}")
     raise last_err
 
 

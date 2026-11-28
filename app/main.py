@@ -1115,16 +1115,17 @@ def push_voucher_batch(batch_id: int, body: BatchPushIn, request: Request, user:
             db.commit()
             audit(user["username"], "voucher_batch_push", f"{op_id} pushed={pushed}", client_ip(request))
             return {"ok": True, "op_id": op_id, "pushed": pushed, "status": b.status}
-        except (RouterOSError, UMWebError, WritesDisabled, OSError) as e:
+        except Exception as e:
+            log.exception("push_voucher_batch failed for router %s batch %s", b.router_id, batch_id)
             b.status = "partial" if any(c.pushed_to_router for c in cards) else "failed"
             db.add(ChangeLog(
                 op_id=op_id, router_id=b.router_id, operator=user["username"],
                 action="push_vouchers", proposal=proposal,
                 approval_record=f"owner:{user['username']} explicit UI confirmation",
-                result="failed", detail=str(e), rollback_hint=rollback,
+                result="failed", detail=f"{type(e).__name__}: {e}", rollback_hint=rollback,
             ))
             db.commit()
-            raise HTTPException(502, f"توقف التنفيذ عند أول خطأ: {e}")
+            raise HTTPException(502, f"توقف التنفيذ عند أول خطأ ({type(e).__name__}): {e}")
 
 
 @app.get("/api/vouchers/batches/{batch_id}/pdf")
@@ -1208,16 +1209,17 @@ def hotspot_user_action(body: HotspotUserActionIn, request: Request, user: dict 
         return {"ok": True, "op_id": op_id, **res}
     except HTTPException:
         raise
-    except (RouterOSError, UMWebError, WritesDisabled, OSError) as e:
+    except Exception as e:
+        log.exception("hotspot_user_action failed for router %s user %s", rdef.id, body.username)
         with SessionLocal() as db:
             db.add(ChangeLog(
                 op_id=op_id, router_id=rdef.id, operator=user["username"],
                 action=f"user_{body.action}", proposal=proposal,
                 approval_record=f"owner:{user['username']} direct control",
-                result="failed", detail=str(e), rollback_hint="—",
+                result="failed", detail=f"{type(e).__name__}: {e}", rollback_hint="—",
             ))
             db.commit()
-        raise HTTPException(502, f"فشل تنفيذ الإجراء على الراوتر: {e}")
+        raise HTTPException(502, f"فشل تنفيذ الإجراء على الراوتر ({type(e).__name__}): {e}")
 
 
 @app.post("/api/live-sync")
