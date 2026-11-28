@@ -1486,6 +1486,14 @@ def favicon_svg():
     return favicon()
 
 
+@app.get("/manifest.json")
+def manifest_json():
+    m_file = STATIC / "manifest.json"
+    if m_file.exists():
+        return FileResponse(m_file, media_type="application/manifest+json")
+    return JSONResponse({"name": "K-Mall Net"}, status_code=200)
+
+
 @app.get("/")
 def index():
     return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-store"})
