@@ -108,7 +108,7 @@ def _connect_api_with_fallback(r: RouterDef, s: Settings) -> tuple[RouterOSApi, 
         pools = [pools]
     candidate_ips = []
     for prefix in pools:
-        for i in range(1, 15):
+        for i in range(0, 32):
             cand = f"{prefix}{i}"
             if cand not in ordered_hosts and cand not in candidate_ips:
                 candidate_ips.append(cand)
@@ -357,8 +357,18 @@ def collect_one(r: RouterDef, s: Settings, fetch_snapshot: bool = False, full_um
             if fetch_snapshot:
                 out["snapshot"] = _fetch_api_snapshot(api, r, out)
             else:
-                # Always keep active hotspot users and IP bindings live on every cycle
+                # Always keep RX/TX bytes, active hotspot users, and IP bindings live on every cycle
                 live_snap = {}
+                try:
+                    ifaces = api.print(
+                        "/interface/print",
+                        proplist=["type", "rx-byte", "tx-byte"],
+                        max_rows=200,
+                    )
+                    out["rx_bytes"] = sum(_int(i.get("rx-byte")) or 0 for i in ifaces if i.get("type") == "ether")
+                    out["tx_bytes"] = sum(_int(i.get("tx-byte")) or 0 for i in ifaces if i.get("type") == "ether")
+                except RouterOSError:
+                    pass
                 try:
                     live_snap["hotspot_active"] = api.print(
                         "/ip/hotspot/active/print",

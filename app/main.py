@@ -1212,13 +1212,43 @@ def hotspot_user_action(body: HotspotUserActionIn, request: Request, user: dict 
 
 @app.post("/api/live-sync")
 def trigger_live_sync(user: dict = Depends(current_user)):
-    """Trigger immediate live collection across routers so dashboard numbers are real-time."""
-    from concurrent.futures import ThreadPoolExecutor
+    """Fast non-hanging live sync: polls API routers with strict timeout and refreshes UMWeb in background."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
     if not settings.routers:
         return {"ok": True, "synced": 0}
-    with ThreadPoolExecutor(max_workers=max(2, len(settings.routers))) as pool:
-        collect_all(SessionLocal, settings, pool, fetch_snapshot=False)
-    return {"ok": True, "synced": len(settings.routers)}
+
+    api_routers = [r for r in settings.routers if r.method == "api"]
+    other_routers = [r for r in settings.routers if r.method != "api"]
+
+    # Background refresh for slower UMWeb routers (Mall 3 / Mall 111) so HTTP request never hangs
+    if other_routers:
+        def _bg_others():
+            try:
+                with ThreadPoolExecutor(max_workers=max(1, len(other_routers))) as ex:
+                    res = list(ex.map(lambda r: (r, collect_one(r, settings, fetch_snapshot=False)), other_routers))
+                with SessionLocal() as db:
+                    for r, item in res:
+                        store(db, r, item)
+                    db.commit()
+            except Exception:
+                pass
+        threading.Thread(target=_bg_others, daemon=True).start()
+
+    synced = 0
+    if api_routers:
+        with ThreadPoolExecutor(max_workers=max(1, len(api_routers))) as pool:
+            futs = [(r, pool.submit(collect_one, r, settings, False)) for r in api_routers]
+            with SessionLocal() as db:
+                for r, fut in futs:
+                    try:
+                        res = fut.result(timeout=8.0)
+                        store(db, r, res)
+                        synced += 1
+                    except (FuturesTimeout, Exception):
+                        pass
+                db.commit()
+    return {"ok": True, "synced": synced}
 
 
 @app.get("/api/hotspot/ip-bindings")

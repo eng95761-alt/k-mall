@@ -25,7 +25,10 @@ export const App: React.FC = () => {
   const fetchData = useCallback(async (manual = false) => {
     if (manual) {
       setIsRefreshing(true)
-      await api.liveSync().catch(() => {})
+      await Promise.race([
+        api.liveSync().catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 9000)),
+      ])
     }
     try {
       const [ovData, alData] = await Promise.all([
