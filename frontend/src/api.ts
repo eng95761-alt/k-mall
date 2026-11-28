@@ -4,6 +4,7 @@ import {
   CleanupInspection,
   CustomerItem,
   HotspotActiveClient,
+  IpBindingItem,
   PlanItem,
   SubscriptionItem,
   SystemOverview,
@@ -118,6 +119,37 @@ export const api = {
     request<{ ok: boolean; op_id: string; detail: string }>('/hotspot/user-action', {
       method: 'POST',
       body: JSON.stringify({ router_id, username, action }),
+    }),
+  liveSync: () => request<{ ok: boolean; synced: number }>('/live-sync', { method: 'POST' }),
+  getIpBindings: (routerId?: string, q = '') =>
+    request<{ count: number; items: IpBindingItem[] }>(
+      `/hotspot/ip-bindings?${routerId && routerId !== 'all' ? `router_id=${routerId}&` : ''}q=${encodeURIComponent(q)}`
+    ),
+  addIpBinding: (data: {
+    router_id: string
+    comment: string
+    mac_address: string
+    address: string
+    to_address?: string
+    type: 'bypassed' | 'regular' | 'blocked'
+    server?: string
+  }) =>
+    request<{ ok: boolean; op_id: string; detail: string }>('/hotspot/ip-bindings/add', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  ipBindingAction: (data: {
+    router_id: string
+    item_id: string
+    action: 'enable' | 'disable' | 'remove' | 'update'
+    type?: 'bypassed' | 'regular' | 'blocked'
+    comment?: string
+    mac_address?: string
+    address?: string
+  }) =>
+    request<{ ok: boolean; op_id: string; detail: string }>('/hotspot/ip-bindings/action', {
+      method: 'POST',
+      body: JSON.stringify(data),
     }),
 
   // Routers

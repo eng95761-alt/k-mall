@@ -73,6 +73,7 @@ class RouterSnapshot(Base):
     hotspot_active_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     um_profiles_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     um_users_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ip_bindings_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class Alert(Base):
@@ -285,6 +286,9 @@ def _migrate_existing_schema(engine) -> None:
         "samples": [
             ("rx_bytes", "BIGINT"),
             ("tx_bytes", "BIGINT"),
+        ],
+        "router_snapshots": [
+            ("ip_bindings_json", "TEXT"),
         ],
     }
     with engine.begin() as conn:

@@ -16,7 +16,7 @@ services:
       - key: HTTPS_ONLY
         value: "true"
       - key: COLLECT_INTERVAL
-        value: "60"
+        value: "20"
       - key: HISTORY_DAYS
         value: "14"
       - key: ALLOW_ROUTER_WRITES

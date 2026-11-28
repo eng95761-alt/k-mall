@@ -20,10 +20,69 @@ def test_pdf_generator_25_per_a4():
 
 def test_routeros_allowlist_includes_user_control():
     assert "/ip/hotspot/active/remove" in TYPED_WRITE_ALLOWLIST
+    assert "/ip/hotspot/ip-binding/add" in TYPED_WRITE_ALLOWLIST
+    assert "/ip/hotspot/ip-binding/set" in TYPED_WRITE_ALLOWLIST
+    assert "/ip/hotspot/ip-binding/enable" in TYPED_WRITE_ALLOWLIST
+    assert "/ip/hotspot/ip-binding/disable" in TYPED_WRITE_ALLOWLIST
+    assert "/ip/hotspot/ip-binding/remove" in TYPED_WRITE_ALLOWLIST
     assert "/tool/user-manager/user/enable" in TYPED_WRITE_ALLOWLIST
     assert "/tool/user-manager/user/disable" in TYPED_WRITE_ALLOWLIST
     assert "/user-manager/user/enable" in TYPED_WRITE_ALLOWLIST
     assert "/user-manager/user/disable" in TYPED_WRITE_ALLOWLIST
+
+
+def test_ip_bindings_and_live_sync():
+    old_routers = list(main.settings.routers)
+    main.settings.routers = [
+        RouterDef(id="km222-3011", name="RB3011 Test", host="127.0.0.1", port=8728, method="api", um="v6")
+    ]
+    try:
+        with client() as c:
+            login_as(c)
+            # Live sync endpoint works cleanly
+            with patch("app.main.collect_all") as m_collect:
+                sync_res = c.post("/api/live-sync", headers=H)
+                assert sync_res.status_code == 200
+                assert sync_res.json()["ok"] is True
+                m_collect.assert_called_once()
+
+            # Add IP binding mocked
+            old_flag = main.settings.allow_router_writes
+            main.settings.allow_router_writes = True
+            try:
+                fake_rows = [{
+                    ".id": "*1",
+                    "mac-address": "AA:BB:CC:DD:EE:FF",
+                    "address": "10.0.0.50",
+                    "type": "bypassed",
+                    "comment": "Abu Ali Shop",
+                    "disabled": "false",
+                }]
+                with patch("app.main.manage_ip_binding", return_value={"ok": True, "detail": "added", "rows": fake_rows}):
+                    add_res = c.post(
+                        "/api/hotspot/ip-bindings/add",
+                        json={
+                            "router_id": "km222-3011",
+                            "comment": "Abu Ali Shop",
+                            "mac_address": "AA:BB:CC:DD:EE:FF",
+                            "address": "10.0.0.50",
+                            "type": "bypassed",
+                        },
+                        headers=H,
+                    )
+                    assert add_res.status_code == 200
+                    assert add_res.json()["ok"] is True
+
+                list_res = c.get("/api/hotspot/ip-bindings?q=Abu")
+                assert list_res.status_code == 200
+                data = list_res.json()
+                assert data["count"] == 1
+                assert data["items"][0]["comment"] == "Abu Ali Shop"
+                assert data["items"][0]["type"] == "bypassed"
+            finally:
+                main.settings.allow_router_writes = old_flag
+    finally:
+        main.settings.routers = old_routers
 
 
 def test_pdf_endpoint_and_user_action():

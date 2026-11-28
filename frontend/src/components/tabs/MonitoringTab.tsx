@@ -2,12 +2,14 @@ import React from 'react'
 import { RouterItem, AlertItem } from '../../types'
 import { RouterCard } from '../RouterCard'
 import { ActiveClientsTable } from '../ActiveClientsTable'
+import { IpBindingsPanel } from '../IpBindingsPanel'
 import { AlertCircle, CheckCircle2, ShieldCheck } from 'lucide-react'
 import { api } from '../../api'
 
 interface MonitoringTabProps {
   routers: RouterItem[]
   alerts: AlertItem[]
+  refreshTick?: number
   onSelectRouter: (routerId: string) => void
   onRefresh: () => void
 }
@@ -15,6 +17,7 @@ interface MonitoringTabProps {
 export const MonitoringTab: React.FC<MonitoringTabProps> = ({
   routers,
   alerts,
+  refreshTick = 0,
   onSelectRouter,
   onRefresh,
 }) => {
@@ -87,7 +90,10 @@ export const MonitoringTab: React.FC<MonitoringTabProps> = ({
       </div>
 
       {/* Active Hotspot Clients Live Table */}
-      <ActiveClientsTable routers={routers} onRefreshOverview={onRefresh} />
+      <ActiveClientsTable routers={routers} refreshTick={refreshTick} onRefreshOverview={onRefresh} />
+
+      {/* IP Binding Exempted Subscribers Panel */}
+      <IpBindingsPanel routers={routers} refreshTick={refreshTick} onRefreshOverview={onRefresh} />
 
       {/* Footer Info */}
       <div className="p-4 rounded-xl bg-slate-900/40 border border-slate-800/80 text-xs text-slate-400 flex flex-col sm:flex-row items-center justify-between gap-2">

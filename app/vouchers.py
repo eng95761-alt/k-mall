@@ -219,6 +219,82 @@ def manage_hotspot_user(
         return {"ok": True, "detail": f"تم {ar_labels[action]} للمستخدم {target_username} على {r.name}"}
 
 
+def manage_ip_binding(
+    r: RouterDef,
+    s: Settings,
+    action: str,
+    item_id: str | None = None,
+    mac_address: str = "",
+    address: str = "",
+    to_address: str = "",
+    binding_type: str = "bypassed",
+    comment: str = "",
+    server: str = "all",
+) -> dict:
+    """Add, enable, disable, update, or remove a Hotspot IP-Binding entry on API routers."""
+    if action not in ("add", "enable", "disable", "remove", "update"):
+        raise RouterOSError(f"إجراء غير مدعوم: {action}")
+    if not s.allow_router_writes:
+        raise WritesDisabled("الكتابة على الراوترات معطلة (ALLOW_ROUTER_WRITES=false)")
+    if r.method != "api":
+        raise RouterOSError(f"إدارة IP Binding متاحة حالياً لراوترات API (RB3011 / L009) فقط")
+
+    with _connect_api(r, s, allow_writes=True) as api:
+        if action == "add":
+            params: dict[str, str] = {"type": binding_type or "bypassed", "disabled": "no"}
+            if mac_address.strip():
+                params["mac-address"] = mac_address.strip()
+            if address.strip():
+                params["address"] = address.strip()
+            if to_address.strip():
+                params["to-address"] = to_address.strip()
+            if server.strip():
+                params["server"] = server.strip()
+            if comment.strip():
+                params["comment"] = comment.strip()
+            new_id = api.write_typed("/ip/hotspot/ip-binding/add", params)
+            rows = api.print(
+                "/ip/hotspot/ip-binding/print",
+                proplist=[".id", "mac-address", "address", "to-address", "server", "type", "comment", "disabled"],
+                max_rows=500,
+            )
+            return {"ok": True, "id": new_id, "detail": f"تمت إضافة {comment or mac_address or address} إلى IP Binding على {r.name}", "rows": rows}
+
+        if not item_id:
+            raise RouterOSError("معرف العنصر (.id) مطلوب")
+
+        if action == "enable":
+            api.write_typed("/ip/hotspot/ip-binding/enable", {"numbers": item_id})
+            detail = f"تم تفعيل الاستثناء ({item_id}) على {r.name}"
+        elif action == "disable":
+            api.write_typed("/ip/hotspot/ip-binding/disable", {"numbers": item_id})
+            detail = f"تم إيقاف الاستثناء ({item_id}) على {r.name}"
+        elif action == "remove":
+            api.write_typed("/ip/hotspot/ip-binding/remove", {"numbers": item_id})
+            detail = f"تم حذف الاستثناء ({item_id}) من {r.name}"
+        elif action == "update":
+            params = {"numbers": item_id}
+            if binding_type:
+                params["type"] = binding_type
+            if comment is not None:
+                params["comment"] = comment.strip()
+            if mac_address.strip():
+                params["mac-address"] = mac_address.strip()
+            if address.strip():
+                params["address"] = address.strip()
+            if to_address.strip():
+                params["to-address"] = to_address.strip()
+            api.write_typed("/ip/hotspot/ip-binding/set", params)
+            detail = f"تم تحديث بيانات ({comment or item_id}) على {r.name}"
+
+        rows = api.print(
+            "/ip/hotspot/ip-binding/print",
+            proplist=[".id", "mac-address", "address", "to-address", "server", "type", "comment", "disabled"],
+            max_rows=500,
+        )
+        return {"ok": True, "detail": detail, "rows": rows}
+
+
 def inspect_old_closed_sessions(r: RouterDef, s: Settings, min_age_days: int = 0, max_scan: int = 500) -> list[dict]:
     """Read-only bounded scan of oldest closed sessions on API routers without draining huge tables."""
     if r.method != "api" or r.um not in ("v6", "v7"):

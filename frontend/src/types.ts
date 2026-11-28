@@ -53,6 +53,19 @@ export interface HotspotActiveClient {
   bytes_out: number
 }
 
+export interface IpBindingItem {
+  id: string
+  router_id: string
+  router_name: string
+  comment: string
+  mac_address: string
+  address: string
+  to_address: string
+  server: string
+  type: 'bypassed' | 'regular' | 'blocked'
+  disabled: boolean
+}
+
 export interface SystemOverview {
   user: User
   system_name: string

@@ -29,7 +29,7 @@ log = logging.getLogger("kmall.collector")
 DEFAULT_OFFLINE_AFTER_FAILS = 2
 DEFAULT_CPU_WARN = 90
 DEFAULT_STORAGE_WARN_PCT = 10
-SNAPSHOT_EVERY_CYCLES = 5
+SNAPSHOT_EVERY_CYCLES = 2
 
 _UMWEB_CACHE: dict[str, tuple[float, dict]] = {}
 _DYNAMIC_ROUTER_IPS: dict[str, str] = {}
@@ -157,6 +157,8 @@ def _fetch_api_snapshot(api: RouterOSApi, r: RouterDef, out: dict) -> dict:
         ("addresses", "/ip/address/print", ["address", "network", "interface", "disabled"], 100),
         ("hotspot_active", "/ip/hotspot/active/print",
          ["user", "address", "mac-address", "uptime", "bytes-in", "bytes-out", "server"], 500),
+        ("ip_bindings", "/ip/hotspot/ip-binding/print",
+         [".id", "mac-address", "address", "to-address", "server", "type", "comment", "disabled"], 500),
     ):
         try:
             snap[key] = api.print(cmd, proplist=props, max_rows=limit)
@@ -354,6 +356,27 @@ def collect_one(r: RouterDef, s: Settings, fetch_snapshot: bool = False, full_um
 
             if fetch_snapshot:
                 out["snapshot"] = _fetch_api_snapshot(api, r, out)
+            else:
+                # Always keep active hotspot users and IP bindings live on every cycle
+                live_snap = {}
+                try:
+                    live_snap["hotspot_active"] = api.print(
+                        "/ip/hotspot/active/print",
+                        proplist=["user", "address", "mac-address", "uptime", "bytes-in", "bytes-out", "server"],
+                        max_rows=500,
+                    )
+                except RouterOSError:
+                    pass
+                try:
+                    live_snap["ip_bindings"] = api.print(
+                        "/ip/hotspot/ip-binding/print",
+                        proplist=[".id", "mac-address", "address", "to-address", "server", "type", "comment", "disabled"],
+                        max_rows=500,
+                    )
+                except RouterOSError:
+                    pass
+                if live_snap:
+                    out["snapshot"] = live_snap
     except Exception as e:
         out["online"] = False
         out["error"] = f"{type(e).__name__}: {e}"
@@ -424,6 +447,8 @@ def store(db, r: RouterDef, res: dict, thresholds: tuple[int, int, int] | None =
             snap.um_profiles_json = json.dumps(snap_data.get("um_profiles", []), ensure_ascii=False)
         if "um_users" in snap_data:
             snap.um_users_json = json.dumps(snap_data.get("um_users", []), ensure_ascii=False)
+        if "ip_bindings" in snap_data:
+            snap.ip_bindings_json = json.dumps(snap_data.get("ip_bindings", []), ensure_ascii=False)
 
     _sync_alert(db, r.id, "offline", row.fail_count >= offline_after_fails, "critical", f"{r.name}: لا يستجيب")
     cpu = res.get("cpu_load")

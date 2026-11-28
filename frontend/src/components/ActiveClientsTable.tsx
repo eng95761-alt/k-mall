@@ -22,11 +22,13 @@ import { api } from '../api'
 
 interface ActiveClientsTableProps {
   routers: RouterItem[]
+  refreshTick?: number
   onRefreshOverview?: () => void
 }
 
 export const ActiveClientsTable: React.FC<ActiveClientsTableProps> = ({
   routers,
+  refreshTick = 0,
   onRefreshOverview,
 }) => {
   const [clients, setClients] = useState<HotspotActiveClient[]>([])
@@ -77,7 +79,7 @@ export const ActiveClientsTable: React.FC<ActiveClientsTableProps> = ({
 
   useEffect(() => {
     loadClients()
-  }, [selectedRouter])
+  }, [selectedRouter, refreshTick])
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault()

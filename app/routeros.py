@@ -26,6 +26,7 @@ READ_ONLY_COMMANDS = frozenset({
     "/ip/hotspot/print",
     "/ip/hotspot/active/print",
     "/ip/hotspot/host/print",
+    "/ip/hotspot/ip-binding/print",
     "/ip/hotspot/user/profile/print",
     "/tool/user-manager/user/print",
     "/tool/user-manager/session/print",
@@ -41,6 +42,11 @@ READ_ONLY_COMMANDS = frozenset({
 
 TYPED_WRITE_ALLOWLIST: dict[str, frozenset[str]] = {
     "/ip/hotspot/active/remove": frozenset({"numbers"}),
+    "/ip/hotspot/ip-binding/add": frozenset({"mac-address", "address", "to-address", "server", "type", "comment", "disabled"}),
+    "/ip/hotspot/ip-binding/set": frozenset({"numbers", "mac-address", "address", "to-address", "server", "type", "comment", "disabled"}),
+    "/ip/hotspot/ip-binding/enable": frozenset({"numbers"}),
+    "/ip/hotspot/ip-binding/disable": frozenset({"numbers"}),
+    "/ip/hotspot/ip-binding/remove": frozenset({"numbers"}),
     "/tool/user-manager/user/add": frozenset({"customer", "username", "password", "comment", "disabled"}),
     "/tool/user-manager/user/create-and-activate-profile": frozenset({"numbers", "profile", "customer"}),
     "/tool/user-manager/user/enable": frozenset({"numbers"}),

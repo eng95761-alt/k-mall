@@ -20,9 +20,13 @@ export const App: React.FC = () => {
   const [isLoggedIn, setIsLoggedIn] = useState<boolean>(true)
   const [refreshCountdown, setRefreshCountdown] = useState<number>(15)
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false)
+  const [refreshTick, setRefreshTick] = useState<number>(0)
 
   const fetchData = useCallback(async (manual = false) => {
-    if (manual) setIsRefreshing(true)
+    if (manual) {
+      setIsRefreshing(true)
+      await api.liveSync().catch(() => {})
+    }
     try {
       const [ovData, alData] = await Promise.all([
         api.getOverview(),
@@ -32,6 +36,7 @@ export const App: React.FC = () => {
       const activeAlerts = (alData || []).filter((a: any) => !a.closed_at)
       setAlerts(activeAlerts)
       setIsLoggedIn(true)
+      setRefreshTick((t) => t + 1)
     } catch (err: any) {
       if (
         err.message &&
@@ -106,6 +111,7 @@ export const App: React.FC = () => {
           <MonitoringTab
             routers={overview?.routers ?? []}
             alerts={alerts}
+            refreshTick={refreshTick}
             onSelectRouter={handleSelectRouter}
             onRefresh={() => fetchData(true)}
           />

@@ -21,8 +21,8 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from . import config
 from .collector import (DEFAULT_CPU_WARN, DEFAULT_OFFLINE_AFTER_FAILS,
-                        DEFAULT_STORAGE_WARN_PCT, _UMWEB_CACHE, collect_one,
-                        parse_routeros_dt, run_forever, store)
+                        DEFAULT_STORAGE_WARN_PCT, _UMWEB_CACHE, collect_all,
+                        collect_one, parse_routeros_dt, run_forever, store)
 from .db import (Alert, AuditLog, ChangeLog, Customer, Payment, Plan, Router,
                  RouterSnapshot, Sample, Setting, Subscription, User,
                  VoucherBatch, VoucherCard, make_session_factory, utcnow)
@@ -33,7 +33,8 @@ from .security import (SECURITY_HEADERS, LoginLimiter, hash_password,
 from .um_web import UMWebError
 from .vouchers import (build_proposal_summary, generate_batch_pairs,
                        inspect_old_closed_sessions, manage_hotspot_user,
-                       push_vouchers_to_router, remove_expired_items_safely)
+                       manage_ip_binding, push_vouchers_to_router,
+                       remove_expired_items_safely)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("kmall")
@@ -1207,6 +1208,154 @@ def hotspot_user_action(body: HotspotUserActionIn, request: Request, user: dict 
             ))
             db.commit()
         raise HTTPException(502, f"فشل تنفيذ الإجراء على الراوتر: {e}")
+
+
+@app.post("/api/live-sync")
+def trigger_live_sync(user: dict = Depends(current_user)):
+    """Trigger immediate live collection across routers so dashboard numbers are real-time."""
+    from concurrent.futures import ThreadPoolExecutor
+    if not settings.routers:
+        return {"ok": True, "synced": 0}
+    with ThreadPoolExecutor(max_workers=max(2, len(settings.routers))) as pool:
+        collect_all(SessionLocal, settings, pool, fetch_snapshot=False)
+    return {"ok": True, "synced": len(settings.routers)}
+
+
+@app.get("/api/hotspot/ip-bindings")
+def list_ip_bindings(router_id: str | None = None, q: str = "", user: dict = Depends(current_user)):
+    defs = {r.id: r for r in settings.routers}
+    order = {r.id: i for i, r in enumerate(settings.routers)}
+    q_low = q.strip().lower()
+    results = []
+    with SessionLocal() as db:
+        snaps = db.scalars(select(RouterSnapshot)).all()
+        for snap in snaps:
+            rid = snap.router_id
+            if rid not in defs:
+                continue
+            if router_id and router_id != "all" and rid != router_id:
+                continue
+            rdef = defs[rid]
+            rows = json.loads(snap.ip_bindings_json or "[]")
+            for row in rows:
+                comment = row.get("comment") or ""
+                mac = row.get("mac-address") or ""
+                addr = row.get("address") or ""
+                to_addr = row.get("to-address") or ""
+                btype = row.get("type") or "regular"
+                disabled = row.get("disabled") in ("true", True, "yes")
+                if q_low and q_low not in comment.lower() and q_low not in mac.lower() and q_low not in addr.lower():
+                    continue
+                results.append({
+                    "id": row.get(".id", ""),
+                    "router_id": rid,
+                    "router_name": rdef.name,
+                    "comment": comment,
+                    "mac_address": mac,
+                    "address": addr,
+                    "to_address": to_addr,
+                    "server": row.get("server") or "all",
+                    "type": btype,
+                    "disabled": disabled,
+                })
+    results.sort(key=lambda x: (order.get(x["router_id"], 99), x["comment"].lower(), x["mac_address"]))
+    return {"count": len(results), "items": results}
+
+
+class IpBindingAddIn(BaseModel):
+    router_id: str = Field(..., min_length=1, max_length=64)
+    comment: str = Field("", max_length=128)
+    mac_address: str = Field("", max_length=32)
+    address: str = Field("", max_length=64)
+    to_address: str = Field("", max_length=64)
+    type: str = Field("bypassed", pattern="^(bypassed|regular|blocked)$")
+    server: str = Field("all", max_length=64)
+
+
+class IpBindingActionIn(BaseModel):
+    router_id: str = Field(..., min_length=1, max_length=64)
+    item_id: str = Field(..., min_length=1, max_length=32)
+    action: str = Field(..., pattern="^(enable|disable|remove|update)$")
+    type: str | None = Field(None, pattern="^(bypassed|regular|blocked)$")
+    comment: str | None = Field(None, max_length=128)
+    mac_address: str = Field("", max_length=32)
+    address: str = Field("", max_length=64)
+    to_address: str = Field("", max_length=64)
+
+
+def _save_ip_bindings_snapshot(db, router_id: str, rows: list[dict]) -> None:
+    snap = db.get(RouterSnapshot, router_id)
+    if snap is None:
+        snap = RouterSnapshot(router_id=router_id)
+        db.add(snap)
+    snap.ip_bindings_json = json.dumps(rows, ensure_ascii=False)
+    snap.updated_at = utcnow()
+
+
+@app.post("/api/hotspot/ip-bindings/add")
+def add_ip_binding(body: IpBindingAddIn, request: Request, user: dict = Depends(require_owner)):
+    defs = {r.id: r for r in settings.routers}
+    rdef = defs.get(body.router_id)
+    if not rdef:
+        raise HTTPException(404, "الراوتر غير موجود")
+    if not (body.mac_address.strip() or body.address.strip()):
+        raise HTTPException(400, "يجب إدخال عنوان MAC أو IP على الأقل")
+    op_id = f"OP-{utcnow().strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}"
+    try:
+        res = manage_ip_binding(
+            rdef, settings, "add",
+            mac_address=body.mac_address, address=body.address,
+            to_address=body.to_address, binding_type=body.type,
+            comment=body.comment, server=body.server,
+        )
+        with SessionLocal() as db:
+            if "rows" in res:
+                _save_ip_bindings_snapshot(db, rdef.id, res["rows"])
+            db.add(ChangeLog(
+                op_id=op_id, router_id=rdef.id, operator=user["username"],
+                action="ip_binding_add", proposal=f"إضافة IP Binding ({body.comment or body.mac_address or body.address})",
+                approval_record=f"owner:{user['username']}", result="success",
+                detail=res.get("detail", ""), rollback_hint="يمكن حذفه من قائمة IP Binding",
+            ))
+            db.commit()
+        audit(user["username"], "ip_binding_add", f"{rdef.id}:{body.comment or body.mac_address}", client_ip(request))
+        return {"ok": True, "op_id": op_id, "detail": res.get("detail")}
+    except WritesDisabled as e:
+        raise HTTPException(403, str(e))
+    except (RouterOSError, OSError) as e:
+        raise HTTPException(502, f"فشل إضافة IP Binding: {e}")
+
+
+@app.post("/api/hotspot/ip-bindings/action")
+def ip_binding_action(body: IpBindingActionIn, request: Request, user: dict = Depends(require_owner)):
+    defs = {r.id: r for r in settings.routers}
+    rdef = defs.get(body.router_id)
+    if not rdef:
+        raise HTTPException(404, "الراوتر غير موجود")
+    op_id = f"OP-{utcnow().strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}"
+    try:
+        res = manage_ip_binding(
+            rdef, settings, body.action, item_id=body.item_id,
+            mac_address=body.mac_address, address=body.address,
+            to_address=body.to_address, binding_type=body.type or "",
+            comment=body.comment if body.comment is not None else "",
+        )
+        with SessionLocal() as db:
+            if "rows" in res:
+                _save_ip_bindings_snapshot(db, rdef.id, res["rows"])
+            db.add(ChangeLog(
+                op_id=op_id, router_id=rdef.id, operator=user["username"],
+                action=f"ip_binding_{body.action}", proposal=f"{body.action} IP Binding {body.item_id}",
+                approval_record=f"owner:{user['username']}", result="success",
+                detail=res.get("detail", ""), rollback_hint="—",
+            ))
+            db.commit()
+        audit(user["username"], f"ip_binding_{body.action}", f"{rdef.id}:{body.item_id}", client_ip(request))
+        return {"ok": True, "op_id": op_id, "detail": res.get("detail")}
+    except WritesDisabled as e:
+        raise HTTPException(403, str(e))
+    except (RouterOSError, OSError) as e:
+        raise HTTPException(502, f"فشل تنفيذ الإجراء على IP Binding: {e}")
 
 
 @app.get("/api/changes")
