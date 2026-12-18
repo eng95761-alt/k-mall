@@ -1,322 +1,215 @@
-from fastapi.testclient import TestClient
+import os
+import re
+import sys
+from pathlib import Path
 
-from app import main
-from app.collector import collect_one, store
-from app.config import RouterDef, Settings
-from app.db import Alert
-from app.security import hash_password, verify_password
-from tests.test_routeros import FakeRouter
+os.environ.setdefault("SECRET_KEY", "t" * 64)
+os.environ.setdefault("ADMIN_USERNAME", "owner")
+os.environ.setdefault("ADMIN_PASSWORD", "secret-pass-1")
+os.environ.setdefault("HTTPS_ONLY", "false")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-H = {"X-Kmall": "1"}
+import pytest  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app import main, proto, scripts  # noqa: E402
+from tools.fake_router import FakeRouter  # noqa: E402
 
 
+@pytest.fixture()
 def client():
+    main.store.routers.clear()
+    main.store.batches.clear()
+    main.limiter.fails.clear()
     return TestClient(main.app)
 
 
-def login_as(c: TestClient, username: str = "owner", password: str = "test-password-123"):
-    r = c.post("/api/login", json={"username": username, "password": password}, headers=H)
+def login(c):
+    r = c.post("/api/login", json={"username": "owner", "password": "secret-pass-1"})
     assert r.status_code == 200, r.text
 
 
-def test_password_hash():
-    h = hash_password("secret-pass")
-    assert verify_password("secret-pass", h)
-    assert not verify_password("wrong", h)
-    assert "secret-pass" not in h
+def fake(c, rid="mall222", um="6"):
+    fr = FakeRouter("http://testserver", rid, main.cfg.agent_token(rid), um)
 
-
-def test_requires_login():
-    with client() as c:
-        assert c.get("/api/overview").status_code == 401
-        assert c.get("/healthz").json() == {"ok": True}
-
-
-def test_csrf_header_required():
-    with client() as c:
-        r = c.post("/api/login", json={"username": "owner", "password": "test-password-123"})
-        assert r.status_code == 403
-
-
-def test_login_and_overview():
-    with client() as c:
-        login_as(c)
-        r = c.get("/api/overview")
+    def post(body: str) -> str:
+        r = c.post("/agent", content=body.encode())
         assert r.status_code == 200
-        assert r.json()["totals"]["routers"] == 0
-        assert r.json()["now"].endswith(("Z", "+00:00"))
-        assert r.headers["Cache-Control"] == "no-store"
-        assert "frame-ancestors 'none'" in r.headers["Content-Security-Policy"]
-        c.post("/api/logout", headers=H)
-        assert c.get("/api/overview").status_code == 401
+        assert len(r.content) <= 4096, "response too big for RouterOS v6"
+        return r.text
+
+    fr.post = post
+    return fr
 
 
-def test_rate_limit_and_xff_spoof_resistant():
-    main.limiter.fails.clear()
-    with client() as c:
-        for i in range(5):
-            # Attacker tries spoofing leftmost X-Forwarded-For while real client IP is rightmost
-            r = c.post(
-                "/api/login",
-                json={"username": "owner", "password": "nope"},
-                headers={**H, "X-Forwarded-For": f"1.2.3.{i}, 198.51.100.77"},
-            )
-            assert r.status_code == 401
-        blocked = c.post(
-            "/api/login",
-            json={"username": "owner", "password": "test-password-123"},
-            headers={**H, "X-Forwarded-For": "9.9.9.9, 198.51.100.77"},
-        )
-        assert blocked.status_code == 429
-    main.limiter.fails.clear()
+# ---------- protocol ----------
+def test_durations():
+    assert proto.ros_duration("01:29:47") == 5387
+    assert proto.ros_duration("1h58m2s") == 7082
+    assert proto.ros_duration("4w2d") == 4 * 604800 + 2 * 86400
+    assert proto.ros_duration("15w3d7h15m38s") == 15 * 604800 + 3 * 86400 + 7 * 3600 + 15 * 60 + 38
+    assert proto.ros_duration("1w2d03:04:05") == 604800 + 2 * 86400 + 3 * 3600 + 4 * 60 + 5
+    assert proto.ros_duration("") == 0
+    assert proto.ros_duration("garbage") == 0
 
 
-def test_store_and_alerts():
-    r = RouterDef(id="t1", name="Test", host="127.0.0.1", method="api", port=8728, vlan_id=111, subnet="10.0.0.0/22")
-    ok = {"online": True, "latency_ms": 5.0, "cpu_load": 95, "hdd_free": 5, "hdd_total": 100,
-          "mem_free": 10, "mem_total": 100}
-    down = {"online": False, "error": "timeout"}
-    with main.SessionLocal() as db:
-        store(db, r, ok); db.commit()
-        kinds = {a.kind for a in db.query(Alert).filter(Alert.router_id == "t1", Alert.closed_at.is_(None))}
-        assert kinds == {"cpu", "storage"}
-        store(db, r, down); db.commit()          # 1 failure: not yet offline
-        assert not db.query(Alert).filter_by(router_id="t1", kind="offline").count()
-        store(db, r, down); db.commit()          # 2 failures: offline alert
-        assert db.query(Alert).filter(Alert.router_id == "t1", Alert.kind == "offline",
-                                      Alert.closed_at.is_(None)).count() == 1
-        store(db, r, {"online": True, "cpu_load": 5, "hdd_free": 90, "hdd_total": 100}); db.commit()
-        assert db.query(Alert).filter(Alert.router_id == "t1", Alert.closed_at.is_(None)).count() == 0
+def test_parse_and_cp1256():
+    raw = ("H" + proto.FS + "a" + proto.RS + "U" + proto.FS + "x").encode() + "\x1fمحل".encode("cp1256")
+    recs = proto.parse(raw)
+    assert recs[0] == ["H", "a"]
+    assert recs[1] == ["U", "x", "محل"]
 
 
-def test_collect_one_with_fake_router_and_alt_hosts():
-    fake = FakeRouter()
-    r = RouterDef(id="f1", name="Fake", host="127.0.0.1", alt_hosts=["127.0.0.1"], method="api", port=fake.port, um="v6")
-    s = Settings(
-        database_url="sqlite:///./test_kmall.db",
-        secret_key="x" * 32,
-        admin_username="owner",
-        admin_password="test-password-123",
-        router_user="admin",
-        router_password="good",
-        socks=None,
-        routers=[r],
-    )
-    res = collect_one(r, s, fetch_snapshot=True)
-    assert res["online"] is True
-    assert res["cpu_load"] == 7
-    assert res["um_users"] == 42
-    assert res["snapshot"] is not None
-    assert "interfaces" in res["snapshot"]
+def test_clean_text_strips_separators():
+    assert proto.clean_text('a\x1fb\x1ec"d$e\\f') == "abcdef"
 
 
-def test_um_web_reader_mock():
-    import threading
-    from http.server import BaseHTTPRequestHandler, HTTPServer
-    from app.um_web import read_um_web
-
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *args):
-            pass
-
-        def do_GET(self):
-            self.send_response(200)
-            self.send_header("Set-Cookie", "MWTSESSION=abc123; Path=/userman")
-            self.end_headers()
-            self.wfile.write(b"<html></html>")
-
-        def do_POST(self):
-            length = int(self.headers.get("Content-Length", "0"))
-            body = self.rfile.read(length).decode("utf-8")
-            self.send_response(200)
-            self.end_headers()
-            if 'type="initialize"' in body:
-                self.wfile.write(
-                    b'<server-message trans-id="1"><input id="c_8" type="text"/>'
-                    b'<input id="c_10" type="password"/><div id="c_11">Log in</div></server-message>'
-                )
-            elif "admin" in body and "mock-um-pass" in body:
-                self.wfile.write(
-                    b'<server-message trans-id="2">'
-                    b'<div id="c_25">11 A sessions</div><div id="c_26">11 A users</div>'
-                    b'<div id="c_29">Logout</div>'
-                    b'<message-part processor="MWTPagination.MessageProcessor">'
-                    b'<init page-count="38" per-page="20"/></message-part>'
-                    b'<table id="c_38"><tr><td>Username</td><td>Password</td><td>Till time</td>'
-                    b'<td>Rate limit</td><td>Start time</td><td>End time</td><td>Money paid</td>'
-                    b'<td>Total time left</td><td>Actual profile</td></tr>'
-                    b'<tr><td>card1</td><td>p</td><td>t</td><td>r</td><td>s</td><td>e</td><td>5000</td><td>10d</td><td>5M</td></tr>'
-                    b'</table></server-message>'
-                )
-            else:
-                self.wfile.write(b'<server-message trans-id="3"/>')
-
-    srv = HTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    try:
-        res = read_um_web("127.0.0.1", srv.server_address[1], "admin", "mock-um-pass")
-        assert res["hotspot_active"] == 11
-        assert res["active_users"] == 11
-        assert res["um_users"] == 760
-        assert res["um_users_preview"][0]["username"] == "card1"
-    finally:
-        srv.shutdown()
+# ---------- auth ----------
+def test_login_required(client):
+    assert client.get("/api/state").status_code == 401
+    assert client.post("/api/login", json={"username": "owner", "password": "bad"}).status_code == 401
+    login(client)
+    assert client.get("/api/state").status_code == 200
 
 
-def test_safe_cleanup_prevents_deleting_active_and_respects_write_gate(monkeypatch):
-    fake = FakeRouter()
-    rdef = RouterDef(id="v7c", name="L009 Clean", host="127.0.0.1", method="api", port=fake.port, um="v7")
-    monkeypatch.setattr(main.settings, "routers", [rdef])
-    monkeypatch.setattr(main.settings, "router_user", "admin")
-    monkeypatch.setattr(main.settings, "router_password", "good")
-    monkeypatch.setattr(main.settings, "socks", None)
-    monkeypatch.setattr(main.settings, "allow_router_writes", False)
-
-    with client() as c:
-        login_as(c)
-        prev = c.get("/api/cleanup/v7c/preview")
-        assert prev.status_code == 200
-        # Blocked when ALLOW_ROUTER_WRITES=false
-        blk = c.post("/api/cleanup/v7c/execute", json={
-            "approved": True, "confirm_router_id": "v7c", "action": "remove_expired_users", "ids": ["*U1"]
-        }, headers=H)
-        assert blk.status_code == 403
-
-        monkeypatch.setattr(main.settings, "allow_router_writes", True)
-        ok = c.post("/api/cleanup/v7c/execute", json={
-            "approved": True, "confirm_router_id": "v7c", "action": "remove_expired_users", "ids": ["*U1"]
-        }, headers=H)
-        assert ok.status_code == 200
-        assert ok.json()["removed"] == 1
+def test_login_rate_limited(client):
+    for _ in range(8):
+        client.post("/api/login", json={"username": "owner", "password": "bad"})
+    r = client.post("/api/login", json={"username": "owner", "password": "secret-pass-1"})
+    assert r.status_code == 429
 
 
-def test_commercial_settings_rbac_and_exports():
-    with client() as c:
-        login_as(c)
-        # Settings update
-        r = c.put("/api/settings", json={"cpu_warn": 85, "storage_warn_pct": 15, "offline_after_fails": 3}, headers=H)
-        assert r.status_code == 200
-        assert c.get("/api/settings").json()["cpu_warn"] == 85
-
-        # Create staff user & verify RBAC separation
-        r = c.post("/api/users", json={"username": "cashier1", "password": "staff-password-123", "role": "staff"}, headers=H)
-        assert r.status_code == 200
-
-        # Commercial flow
-        p = c.post("/api/plans", json={"name": "Monthly 5M", "speed_label": "5M", "duration_days": 30, "price_iqd": 15000}, headers=H)
-        assert p.status_code == 200
-        cu = c.post("/api/customers", json={"full_name": "Ali Shop", "phone": "07700000000", "shop_unit": "A12"}, headers=H)
-        assert cu.status_code == 200
-        sub = c.post("/api/subscriptions", json={"customer_id": cu.json()["id"], "plan_id": p.json()["id"], "voucher_code": "V100", "paid_iqd": 10000}, headers=H)
-        assert sub.status_code == 200
-        pay = c.post(f"/api/subscriptions/{sub.json()['id']}/payments", json={"amount_iqd": 5000}, headers=H)
-        assert pay.status_code == 200 and pay.json()["balance_iqd"] == 0
-
-        assert c.get("/api/reports/sales.csv").status_code == 200
-        assert c.get("/api/reports/samples.csv").status_code == 200
-        assert c.get("/api/reports/cards.csv").status_code == 200
-        assert c.get("/api/alerts").status_code == 200
-        assert c.get("/api/routers/t1/history").status_code == 200
-        assert c.get("/api/routers/t1/snapshot").status_code == 200
-
-        # Log in as staff: allowed to view & create customers, forbidden from owner-only settings/users
-        c.post("/api/logout", headers=H)
-        login_as(c, "cashier1", "staff-password-123")
-        assert c.get("/api/users").status_code == 403
-        assert c.put("/api/settings", json={"cpu_warn": 90, "storage_warn_pct": 10, "offline_after_fails": 2}, headers=H).status_code == 403
+def test_agent_rejects_bad_token(client):
+    body = proto.FS.join(["H", "mall222", "wrong", "6"]) + proto.RS
+    r = client.post("/agent", content=body.encode())
+    assert r.status_code == 200 and r.text.startswith("E")
+    assert "mall222" not in main.store.routers
 
 
-def test_voucher_batch_approval_and_push_adapters(monkeypatch):
-    fake = FakeRouter()
-    rdef = RouterDef(id="v7r", name="L009 Test", host="127.0.0.1", method="api", port=fake.port, um="v7")
-    monkeypatch.setattr(main.settings, "routers", [rdef])
-    monkeypatch.setattr(main.settings, "router_user", "admin")
-    monkeypatch.setattr(main.settings, "router_password", "good")
-    monkeypatch.setattr(main.settings, "socks", None)
-    monkeypatch.setattr(main.settings, "allow_router_writes", False)
+# ---------- end to end with a fake router ----------
+def test_poll_sync_and_commands(client):
+    login(client)
+    fr = fake(client)
+    fr.run_once()                     # first poll: server asks for a sync
+    d = client.get("/api/router/mall222").json()
+    assert d["online"] and d["identity"] == "Fake mall222"
+    assert {u["name"] for u in d["users"]} == {"waqar", "ali"}
+    assert d["profiles"][1]["name"] == "month"
+    assert d["bindings"][0]["mac"] == "F2:12:08:90:17:FD"
+    assert d["active"][0]["user"] == "waqar"
 
-    with client() as c:
-        login_as(c)
-        b = c.post("/api/vouchers/batches", json={
-            "router_id": "v7r", "profile_name": "1-month", "count": 3, "prefix": "TST", "price_iqd": 10000
-        }, headers=H)
-        assert b.status_code == 200
-        bid = b.json()["id"]
-        detail = c.get(f"/api/vouchers/batches/{bid}").json()
-        assert len(detail["cards"]) == 3
-        assert c.get(f"/api/reports/batch/{bid}.csv").status_code == 200
-
-        # Blocked while ALLOW_ROUTER_WRITES=false
-        blocked = c.post(f"/api/vouchers/batches/{bid}/push", json={"approved": True, "confirm_router_id": "v7r"}, headers=H)
-        assert blocked.status_code == 403
-
-        # Allowed once explicit env flag + owner approval are set
-        monkeypatch.setattr(main.settings, "allow_router_writes", True)
-        ok = c.post(f"/api/vouchers/batches/{bid}/push", json={"approved": True, "confirm_router_id": "v7r"}, headers=H)
-        assert ok.status_code == 200
-        assert ok.json()["pushed"] == 3
-        changes = c.get("/api/changes").json()
-        assert any(ch["result"] == "success" and ch["router_id"] == "v7r" for ch in changes)
+    assert client.post("/api/router/mall222/user",
+                       json={"username": "new1", "password": "p1", "profile": "month", "comment": "x"}).status_code == 200
+    assert client.post("/api/router/mall222/cmd", json={"action": "udis", "target": "ali"}).status_code == 200
+    assert client.post("/api/router/mall222/cmd", json={"action": "kick", "target": "waqar"}).status_code == 200
+    assert client.post("/api/router/mall222/binding",
+                       json={"mac": "aa-bb-cc-dd-ee-ff", "comment": "cam", "type": "bypassed"}).status_code == 200
+    fr.run_once()
+    assert fr.users["new1"] == {"p": "p1", "prof": "month", "dis": False, "comment": "x"}
+    assert fr.users["ali"]["dis"] is True
+    assert fr.active == []
+    assert "AA:BB:CC:DD:EE:FF" in fr.bindings
+    fr.run_once()                     # results delivered -> resync
+    d = client.get("/api/router/mall222").json()
+    assert all(c["status"] == "ok" for c in d["queue"])
+    assert "new1" in {u["name"] for u in d["users"]}
+    assert any(b["mac"] == "AA:BB:CC:DD:EE:FF" for b in d["bindings"])
 
 
-def test_utc_marks_naive_times():
-    from datetime import datetime
-    assert main.utc(datetime(2026, 1, 1, 12, 0)).isoformat().endswith("+00:00")
-    assert main.utc(None) is None
+def test_failed_command_reported(client):
+    login(client)
+    fr = fake(client)
+    fr.run_once()
+    client.post("/api/router/mall222/user", json={"username": "waqar2", "password": "x"})
+    fr.users["waqar2"] = {"p": "x", "prof": "", "dis": False, "comment": ""}   # already exists on router
+    fr.run_once()
+    q = client.get("/api/router/mall222").json()["queue"]
+    assert q[-1]["status"] == "err"
 
 
-def test_crypto_encryption_and_decryption():
-    from app.crypto import encrypt_text, decrypt_text
-    key = "a-very-strong-secret-key-at-least-32-chars-long"
-    original = "UserPassword1234!"
-    cipher = encrypt_text(original, key)
-    assert cipher != original
-    decrypted = decrypt_text(cipher, key)
-    assert decrypted == original
-    # Backward compatibility with unencrypted text
-    assert decrypt_text("plain_old_text", key) == "plain_old_text"
+def test_validation(client):
+    login(client)
+    fake(client).run_once()
+    bad = [
+        ("/api/router/mall222/user", {"username": "a b", "password": "x"}),
+        ("/api/router/mall222/user", {"username": "ok", "password": "x;y"}),
+        ("/api/router/mall222/user", {"username": "ok", "password": "x", "profile": "nope"}),
+        ("/api/router/mall222/user", {"username": "waqar", "password": "x"}),
+        ("/api/router/mall222/binding", {"mac": "zz", "comment": "c"}),
+        ("/api/router/mall222/cmd", {"action": "rm-rf", "target": "x"}),
+        ("/api/router/nope/cmd", {"action": "kick", "target": "x"}),
+    ]
+    for path, body in bad:
+        assert client.post(path, json=body).status_code in (400, 404), (path, body)
 
 
-def test_static_frontend_and_assets():
-    with client() as c:
-        # Index root
-        r = c.get("/")
-        assert r.status_code == 200
-        assert "html" in r.headers["content-type"]
-        # Favicons
-        assert c.get("/favicon.ico").status_code == 200
-        assert c.get("/favicon.svg").status_code == 200
+def test_batch_of_cards_fits_v6_response_limit(client):
+    login(client)
+    fr = fake(client)
+    fr.run_once()
+    r = client.post("/api/batches", json={"rid": "mall222", "profile": "month", "count": 150, "length": 6,
+                                          "charset": "mixed", "prefix": "km", "mode": "same", "label": "test"})
+    assert r.status_code == 200, r.text
+    bid = r.json()["id"]
+    for _ in range(3):
+        fr.run_once()
+    created = [n for n, u in fr.users.items() if u["comment"] == f"KM:{bid}"]
+    assert len(created) == 150
+    assert all(re.match(r"^km[a-z2-9]{6}$", n) and fr.users[n]["p"] == n for n in created)
+    b = client.get(f"/api/batches/{bid}").json()
+    assert b["counts"] == {"ok": 150}
 
 
-def test_enterprise_db_models():
-    from app.db import (
-        UserSession, NetworkDevice, ChangeRequest, ApprovalRecord,
-        RollbackRecord, Backup, utcnow
-    )
-    with main.SessionLocal() as db:
-        dev = NetworkDevice(
-            id="ap-floor1",
-            name="AP Floor 1",
-            device_type="ap",
-            ip_address="192.168.0.50",
-            vendor="MikroTik",
-            status="online"
-        )
-        db.add(dev)
-        db.commit()
-        retrieved = db.get(NetworkDevice, "ap-floor1")
-        assert retrieved is not None
-        assert retrieved.name == "AP Floor 1"
-        db.delete(retrieved)
-        db.commit()
+def test_v7_router_and_two_routers(client):
+    login(client)
+    a, b = fake(client, "mall222", "6"), fake(client, "l009", "7")
+    a.run_once()
+    b.run_once()
+    st = client.get("/api/state").json()
+    assert [r["rid"] for r in st["routers"]] == ["l009", "mall222"]
+    assert {r["um"] for r in st["routers"]} == {"6", "7"}
 
 
-def test_active_hotspot_clients_endpoint():
-    with client() as c:
-        login_as(c)
-        r = c.get("/api/hotspot/active")
-        assert r.status_code == 200
-        assert "count" in r.json()
-        assert "clients" in r.json()
+# ---------- install script ----------
+def test_install_flow(client):
+    login(client)
+    r = client.post("/api/setup", json={"rid": "mall222", "um": "6"}).json()
+    url = re.search(r'url="([^"]+)"', r["install"]).group(1)
+    path = url.replace("http://testserver", "")
+    rsc = client.get(path)
+    assert rsc.status_code == 200
+    assert '/system script add name="kmall-agent"' in rsc.text
+    assert "interval=15s" in rsc.text
+    assert client.get(path.replace("/6.rsc", "/9.rsc")).status_code == 404
+    assert client.get("/install/mall222/" + "0" * 40 + "/6.rsc").status_code == 404
 
 
+def unescape_ros(source: str) -> str:
+    """Undo install_rsc's escaping, as RouterOS /import would."""
+    source = re.sub(r"\\\n\s*", "", source)
+    out, i = [], 0
+    while i < len(source):
+        ch = source[i]
+        if ch == "\\":
+            nxt = source[i + 1]
+            out.append({"r": "\r", "n": "\n", "t": "\t"}.get(nxt, nxt) if nxt in 'rnt"$?\\' else "\\" + nxt)
+            i += 2
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+@pytest.mark.parametrize("um", ["6", "7"])
+def test_agent_source_roundtrip_and_balance(um):
+    src = scripts.agent_source("https://k.example/agent", "mall222", "abc", um)
+    rsc = scripts.install_rsc("https://k.example/agent", "mall222", "abc", um)
+    m = re.search(r'source="(.*?)"\n/system scheduler', rsc, re.S)
+    assert unescape_ros(m.group(1)).replace("\r\n", "\n").strip() == src.strip()
+    # braces, brackets and parentheses balanced outside string literals
+    code = re.sub(r'"(?:\\.|[^"\\])*"', '""', src)
+    for o, c in ("{}", "[]", "()"):
+        assert code.count(o) == code.count(c), (o, um)
+    assert ("/tool user-manager" in src) == (um == "6")
+    assert ("/user-manager user-profile" in src) == (um == "7")
+    assert "\\1F" in src and "\\1E" in src

@@ -1,28 +1,5 @@
-# secrets — never commit
-.env
-*.env
-*.conf
-bth-*
-secrets/
-
-# local data
-*.db
-*.sqlite
-*.sqlite3
-backups/
-raw/
-*.backup
-*.rsc
-
-# python
 __pycache__/
 *.pyc
 .venv/
+.env
 .pytest_cache/
-
-# node / frontend
-node_modules/
-**/node_modules/
-dist/
-**/dist/
-.vite/

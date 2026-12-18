@@ -1,21 +1,44 @@
 <!doctype html>
 <html lang="ar" dir="rtl">
-  <head>
-    <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
-    <link rel="manifest" href="./manifest.json" />
-    <meta name="theme-color" content="#0891b2" />
-    <meta name="mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <title>منصة شبكة مجمع كربلاء التجاري — K-Mall Network Enterprise</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <script type="module" crossorigin src="./assets/index-CW6dk-bN.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-3R9v8Gew.css">
-  </head>
-  <body class="bg-slate-950 text-slate-100 min-h-screen selection:bg-cyan-500 selection:text-white">
-    <div id="root"></div>
-  </body>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0f766e">
+<title>K-Mall</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/app.css?v=1">
+</head>
+<body>
+<div id="login" class="login hidden">
+  <form id="login-form" class="card login-card">
+    <div class="brand big">K-Mall</div>
+    <p class="muted">إدارة مشتركي الهوتسبوت والكروت</p>
+    <label>اسم المستخدم<input name="username" autocomplete="username" required></label>
+    <label>كلمة المرور<input name="password" type="password" autocomplete="current-password" required></label>
+    <button class="btn primary" type="submit">دخول</button>
+    <p id="login-error" class="error"></p>
+  </form>
+</div>
+
+<div id="app" class="hidden">
+  <header class="top">
+    <div class="brand">K-Mall</div>
+    <nav id="nav">
+      <a href="#/dash" data-v="dash">الرئيسية</a>
+      <a href="#/users" data-v="users">المشتركين</a>
+      <a href="#/online" data-v="online">المتصلين الآن</a>
+      <a href="#/bindings" data-v="bindings">الأجهزة (Bypass)</a>
+      <a href="#/cards" data-v="cards">الكروت</a>
+      <a href="#/routers" data-v="routers">الراوترات</a>
+      <a href="#/log" data-v="log">السجل</a>
+    </nav>
+    <button id="logout" class="btn ghost small">خروج</button>
+  </header>
+  <main id="view"></main>
+</div>
+
+<div id="print-area"></div>
+<div id="toast" class="toast hidden"></div>
+<script src="/static/app.js?v=1"></script>
+</body>
 </html>

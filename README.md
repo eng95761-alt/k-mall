@@ -1,21 +1,43 @@
-# K-Mall Network Platform
+# K-Mall
 
-Arabic RTL web platform for monitoring the commercial complex's MikroTik routers, generating/printing voucher batches, and managing local commercial subscriptions.
+موقع لإدارة مشتركي الهوتسبوت في راوترات المايكروتك من أي مكان: متابعة المتصلين، إضافة وحذف وإيقاف وتجديد المشتركين في User Manager، إدارة أجهزة الـ IP Binding (Bypass)، وإنشاء وطباعة الكروت.
 
-## Lightweight Free-Tier Design (GitHub + Render Free)
-- **Zero frontend build tools** (no Node/React/npm bloat): total static UI is `< 60 KB`.
-- **Tiny backend** (`5` Python packages + `wireproxy`): runs well within Render Free Tier's `512 MB` RAM limit.
-- **Database footprint control:** `HISTORY_DAYS=14` default keeps PostgreSQL storage minimal.
-- **Note on Render Free Tier:** Free web services sleep after 15 minutes of inactivity unless pinged on `/healthz` by a free uptime monitor, and Render's free PostgreSQL tier has a 30-day lifespan (or supply any external free PostgreSQL `DATABASE_URL`).
+## كيف يتصل الموقع بالراوترات
 
-## Features
-- **Dashboard & SVG Charts:** Live CPU/RAM/Storage progress meters, latency, active Hotspot users, User Manager users/sessions, interface traffic, and VLANs.
-- **Vouchers & Controlled Card Creation:** Generate secure random voucher batches, print A4 card sheets, export CSV, and push to User Manager (`v6` & `v7`) only via typed allowlist (`ALLOW_ROUTER_WRITES=true`) + explicit owner approval + permanent `ChangeLog`.
-- **Dual Collection Adapters:** RouterOS API (`8728`) with `alt_hosts` fallback + safe low-frequency Echo2 User Manager Web (`:800`) reader over SOCKS5.
-- **Topology, Commercial Ledger, RBAC & Audit:** VLAN map, Plans/Customers/Subscriptions/IQD Payments, configurable alert thresholds, `owner`/`staff`/`viewer` roles, and CSV reports.
+كل راوتر يشغّل سكربتاً صغيراً (`kmall-agent`) يتصل **هو** بالموقع كل 15 ثانية عبر HTTPS:
 
-## Local Development & Tests
+- يرسل: المتصلين الآن، ونتائج الأوامر، وكل بضع دقائق قائمة المشتركين والباقات والأجهزة.
+- يستلم: الأوامر المنتظرة (إضافة، حذف، إيقاف، تجديد، فصل، ...).
+
+لذلك **لا يحتاج** الراوتر IP عاماً، ولا فتح منافذ، ولا VPN، ولا Back To Home، ولا يعتمد راوتر على آخر.
+السكربت ينفذ قائمة ثابتة من الأوامر فقط، والقيم تصله كمتغيرات وليس ككود.
+
+يدعم:
+- RouterOS 6 مع User Manager v6 (`/tool user-manager`).
+- RouterOS 7 مع User Manager v7 (`/user-manager`)، مثل L009.
+
+## التشغيل على Render
+
+1. في Render: Web Service من هذا المستودع (Docker). الملف `render.yaml` جاهز.
+2. متغيرات البيئة:
+   - `SECRET_KEY`: يولّده Render تلقائياً. **لا تغيّره** بعد ربط الراوترات (مفاتيحها مشتقة منه).
+   - `ADMIN_USERNAME` و `ADMIN_PASSWORD`: بيانات دخولك للموقع.
+3. ادخل للموقع ← **الراوترات** ← اكتب معرّفاً لكل راوتر واختر نوع User Manager ← انسخ أمر التثبيت والصقه في New Terminal على الراوتر.
+
+الخطة المجانية في Render تنام بعد 15 دقيقة بدون زيارات، لكن الراوترات تتصل كل 15 ثانية فتبقيها مستيقظة.
+
+## البيانات
+
+لا توجد قاعدة بيانات: الراوترات هي المرجع، والخادم يعيد بناء كل شيء منها خلال دقيقة بعد أي إعادة تشغيل.
+الكروت المنشأة من الموقع تحمل الملاحظة `KM:<رقم الدفعة>` على الراوتر، فتبقى قابلة لإعادة الطباعة دائماً.
+السجل ودفعات الجلسة تُحفظ في الذاكرة فقط.
+
+## التطوير
+
 ```
-.venv\Scripts\python -m pytest -v
-.venv\Scripts\python run_local.py
+python -m venv .venv
+.venv\Scripts\python -m pip install -r requirements-dev.txt
+.venv\Scripts\python -m pytest -q
 ```
+
+تشغيل محلي مع راوتر وهمي: `tools/fake_router.py`.

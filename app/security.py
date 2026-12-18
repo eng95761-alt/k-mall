@@ -1,79 +1,80 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
-import secrets
+import json
+import os
 import time
 from collections import defaultdict, deque
 
-PBKDF2_ITERATIONS = 600_000
+SESSION_COOKIE = "km_s"
+SESSION_TTL = 7 * 24 * 3600
 
 
-def hash_password(password: str) -> str:
-    salt = secrets.token_bytes(16)
-    dk = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, PBKDF2_ITERATIONS)
-    return f"pbkdf2_sha256${PBKDF2_ITERATIONS}${salt.hex()}${dk.hex()}"
+class Config:
+    def __init__(self) -> None:
+        self.secret = os.environ.get("SECRET_KEY", "")
+        if len(self.secret) < 32:
+            raise RuntimeError("SECRET_KEY must be set (32+ characters)")
+        self.admin_user = (os.environ.get("ADMIN_USERNAME") or "admin").strip()
+        self.admin_password = os.environ.get("ADMIN_PASSWORD") or ""
+        self.public_url = (os.environ.get("PUBLIC_URL") or "").rstrip("/")
+        self.https_only = os.environ.get("HTTPS_ONLY", "true").lower() == "true"
 
+    def key(self, purpose: str) -> bytes:
+        return hmac.new(self.secret.encode(), purpose.encode(), hashlib.sha256).digest()
 
-def verify_password(password: str, stored: str) -> bool:
-    try:
-        algo, iters, salt_hex, hash_hex = stored.split("$")
-        if algo != "pbkdf2_sha256":
+    def agent_token(self, rid: str) -> str:
+        return hmac.new(self.key("agent"), rid.encode(), hashlib.sha256).hexdigest()[:40]
+
+    def check_agent(self, rid: str, token: str) -> bool:
+        return hmac.compare_digest(self.agent_token(rid), token or "")
+
+    def check_login(self, user: str, password: str) -> bool:
+        if not self.admin_password:
             return False
-        dk = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt_hex), int(iters))
-        return hmac.compare_digest(dk.hex(), hash_hex)
-    except (ValueError, TypeError):
-        return False
+        ok_user = hmac.compare_digest(user.strip().lower().encode(), self.admin_user.lower().encode())
+        ok_pass = hmac.compare_digest(password.encode(), self.admin_password.encode())
+        return ok_user and ok_pass
+
+    def make_session(self, user: str) -> str:
+        body = base64.urlsafe_b64encode(json.dumps({"u": user, "e": int(time.time()) + SESSION_TTL}).encode()).decode()
+        sig = hmac.new(self.key("session"), body.encode(), hashlib.sha256).hexdigest()
+        return f"{body}.{sig}"
+
+    def read_session(self, value: str | None) -> str | None:
+        if not value or "." not in value:
+            return None
+        body, sig = value.rsplit(".", 1)
+        want = hmac.new(self.key("session"), body.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(want, sig):
+            return None
+        try:
+            data = json.loads(base64.urlsafe_b64decode(body.encode()))
+        except ValueError:
+            return None
+        if data.get("e", 0) < time.time():
+            return None
+        return data.get("u")
 
 
 class LoginLimiter:
-    """At most `limit` failed logins per IP per `window` seconds."""
+    """At most 8 failed logins per IP per 10 minutes."""
 
-    def __init__(self, limit: int = 5, window: int = 900, max_tracked_ips: int = 4096):
-        self.limit = limit
-        self.window = window
-        self.max_tracked_ips = max_tracked_ips
+    def __init__(self, limit: int = 8, window: int = 600) -> None:
+        self.limit, self.window = limit, window
         self.fails: dict[str, deque] = defaultdict(deque)
 
-    def _prune_ip(self, ip: str, now: float) -> deque:
-        q = self.fails.get(ip)
-        if not q:
-            return deque()
+    def blocked(self, ip: str) -> bool:
+        q = self.fails[ip]
+        now = time.time()
         while q and now - q[0] > self.window:
             q.popleft()
-        if not q:
-            self.fails.pop(ip, None)
-        return q
-
-    def _prune_all(self, now: float) -> None:
-        for k in list(self.fails.keys()):
-            self._prune_ip(k, now)
-        while len(self.fails) > self.max_tracked_ips:
-            oldest_key = next(iter(self.fails))
-            self.fails.pop(oldest_key, None)
-
-    def blocked(self, ip: str) -> bool:
-        now = time.monotonic()
-        q = self._prune_ip(ip, now)
         return len(q) >= self.limit
 
     def fail(self, ip: str) -> None:
-        now = time.monotonic()
-        if len(self.fails) >= self.max_tracked_ips:
-            self._prune_all(now)
-        q = self.fails[ip]
-        while q and now - q[0] > self.window:
-            q.popleft()
-        q.append(now)
+        self.fails[ip].append(time.time())
 
-    def reset(self, ip: str) -> None:
+    def clear(self, ip: str) -> None:
         self.fails.pop(ip, None)
-
-
-SECURITY_HEADERS = {
-    "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
-    "X-Content-Type-Options": "nosniff",
-    "X-Frame-Options": "DENY",
-    "Referrer-Policy": "no-referrer",
-    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
-}
