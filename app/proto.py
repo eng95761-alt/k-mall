@@ -52,6 +52,7 @@ def field(rec: list[str], i: int) -> str:
 
 
 SAFE_VALUE = re.compile(r"^[A-Za-z0-9@._:\-]{1,64}$")
+ROW_ID = re.compile(r"^\*[0-9A-Fa-f]{1,8}$")
 MAC = re.compile(r"^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
 
 

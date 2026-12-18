@@ -6,7 +6,7 @@ variables, never as code, so nothing sent by the server is ever parsed as script
 """
 from __future__ import annotations
 
-AGENT_VERSION = "1.0"
+AGENT_VERSION = "1.1"
 
 HEAD = r'''# K-Mall agent {VER} - {RID} - User Manager v{UM}
 :local URL "{URL}"
@@ -80,13 +80,24 @@ COMMON_ACTIONS = r'''
           :if ($act = "kick") do={ /ip hotspot active remove [/ip hotspot active find user=$a1]; :set st "ok" }
           :if ($act = "hkick") do={ /ip hotspot host remove [/ip hotspot host find mac-address=$a1]; :set st "ok" }
           :if ($act = "badd") do={
-            :if ([:len $a4] > 0) do={ /ip hotspot ip-binding add mac-address=$a1 type=$a2 comment=$a3 server=$a4 } else={ /ip hotspot ip-binding add mac-address=$a1 type=$a2 comment=$a3 }
-            :set st "ok"
+            :if ([:len [/ip hotspot ip-binding find mac-address=$a1]] = 0) do={
+              :if ([:len $a4] > 0) do={ /ip hotspot ip-binding add mac-address=$a1 type=$a2 comment=$a3 server=$a4 } else={ /ip hotspot ip-binding add mac-address=$a1 type=$a2 comment=$a3 }
+              :set st "ok"
+            }
           }
-          :if ($act = "bdel") do={ /ip hotspot ip-binding remove [/ip hotspot ip-binding find mac-address=$a1]; /ip hotspot host remove [/ip hotspot host find mac-address=$a1]; :set st "ok" }
-          :if ($act = "ben") do={ /ip hotspot ip-binding enable [/ip hotspot ip-binding find mac-address=$a1]; :set st "ok" }
-          :if ($act = "bdis") do={ /ip hotspot ip-binding disable [/ip hotspot ip-binding find mac-address=$a1]; /ip hotspot host remove [/ip hotspot host find mac-address=$a1]; :set st "ok" }
-          :if ($act = "bcom") do={ /ip hotspot ip-binding set [/ip hotspot ip-binding find mac-address=$a1] comment=$a2; :set st "ok" }
+          :if (($act = "bdel") || ($act = "ben") || ($act = "bdis") || ($act = "bcom")) do={
+            :if ([/ip hotspot ip-binding get $a1 mac-address] = $a2) do={
+              :local wasOn ([/ip hotspot ip-binding get $a1 disabled] = false)
+              :if ($act = "bdel") do={ /ip hotspot ip-binding remove $a1 }
+              :if ($act = "ben") do={ /ip hotspot ip-binding enable $a1 }
+              :if ($act = "bdis") do={ /ip hotspot ip-binding disable $a1 }
+              :if ($act = "bcom") do={ /ip hotspot ip-binding set $a1 comment=$a3 }
+              :if ((($act = "bdel") || ($act = "bdis")) && $wasOn) do={
+                :if ([:len [/ip hotspot ip-binding find mac-address=$a2 disabled=no]] = 0) do={ /ip hotspot host remove [/ip hotspot host find mac-address=$a2] }
+              }
+              :set st "ok"
+            }
+          }
 '''
 
 UM6_ACTIONS = r'''
@@ -141,7 +152,7 @@ MID = r'''
   :local buf ($H . "sync" . $RS . "SB" . $RS)
   :foreach i in=[/ip hotspot ip-binding find] do={
     :local b [/ip hotspot ip-binding get $i]
-    :set buf ($buf . "B" . $FS . ($b->"mac-address") . $FS . ($b->"address") . $FS . ($b->"to-address") . $FS . ($b->"type") . $FS . ($b->"comment") . $FS . ($b->"disabled") . $FS . ($b->"server") . $RS)
+    :set buf ($buf . "B" . $FS . ($b->"mac-address") . $FS . ($b->"address") . $FS . ($b->"to-address") . $FS . ($b->"type") . $FS . ($b->"comment") . $FS . ($b->"disabled") . $FS . ($b->"server") . $FS . [:tostr $i] . $RS)
   }
 '''
 

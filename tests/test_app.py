@@ -108,7 +108,7 @@ def test_poll_sync_and_commands(client):
     assert fr.users["new1"] == {"p": "p1", "prof": "month", "dis": False, "comment": "x"}
     assert fr.users["ali"]["dis"] is True
     assert fr.active == []
-    assert "AA:BB:CC:DD:EE:FF" in fr.bindings
+    assert any(b["mac"] == "AA:BB:CC:DD:EE:FF" for b in fr.bindings.values())
     fr.run_once()                     # results delivered -> resync
     d = client.get("/api/router/mall222").json()
     assert all(c["status"] == "ok" for c in d["queue"])
@@ -136,11 +136,43 @@ def test_validation(client):
         ("/api/router/mall222/user", {"username": "ok", "password": "x", "profile": "nope"}),
         ("/api/router/mall222/user", {"username": "waqar", "password": "x"}),
         ("/api/router/mall222/binding", {"mac": "zz", "comment": "c"}),
+        ("/api/router/mall222/binding", {"mac": "f2:12:08:90:17:fd", "comment": "dup"}),
+        ("/api/router/mall222/cmd", {"action": "bdel", "target": "F2:12:08:90:17:FD"}),
+        ("/api/router/mall222/cmd", {"action": "bdel", "target": "*99"}),
         ("/api/router/mall222/cmd", {"action": "rm-rf", "target": "x"}),
         ("/api/router/nope/cmd", {"action": "kick", "target": "x"}),
     ]
     for path, body in bad:
         assert client.post(path, json=body).status_code in (400, 404), (path, body)
+
+
+def test_binding_actions_touch_one_row_only(client):
+    """Duplicate rows for one MAC exist on the real router: removing or disabling a
+    disabled duplicate must not touch the enabled row nor kick the device."""
+    login(client)
+    fr = fake(client)
+    cam = "30:BE:29:3B:48:E1"
+    fr.bindings = {
+        "*1": {"mac": cam, "type": "bypassed", "comment": "cam-old", "dis": True},
+        "*1B": {"mac": cam, "type": "bypassed", "comment": "cam-live", "dis": False},
+        "*1C": {"mac": cam, "type": "bypassed", "comment": "cam-old2", "dis": True},
+    }
+    fr.hosts = {cam}
+    fr.run_once()
+    rows = {b["id"]: b for b in client.get("/api/router/mall222").json()["bindings"]}
+    assert set(rows) == {"*1", "*1B", "*1C"}
+
+    assert client.post("/api/router/mall222/cmd", json={"action": "bdel", "target": "*1"}).status_code == 200
+    assert client.post("/api/router/mall222/cmd", json={"action": "bcom", "target": "*1C", "value": "old"}).status_code == 200
+    fr.run_once()
+    assert set(fr.bindings) == {"*1B", "*1C"}
+    assert fr.bindings["*1B"]["dis"] is False and fr.bindings["*1C"]["comment"] == "old"
+    assert cam in fr.hosts                       # live device untouched
+
+    assert client.post("/api/router/mall222/cmd", json={"action": "bdis", "target": "*1B"}).status_code == 200
+    fr.run_once()
+    assert fr.bindings["*1B"]["dis"] is True
+    assert cam not in fr.hosts                   # last enabled row disabled -> host re-evaluated
 
 
 def test_batch_of_cards_fits_v6_response_limit(client):

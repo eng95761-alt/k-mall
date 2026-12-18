@@ -253,26 +253,29 @@
       $("#bnote").innerHTML = syncNote(d);
       const pending = new Map();
       d.queue.filter((c) => c.status === "pending" || c.status === "sent").forEach((c) => pending.set(c.args[0], c));
+      const macCount = {}; d.bindings.forEach((b) => { macCount[b.mac] = (macCount[b.mac] || 0) + 1; });
       const q = (S.bq || "").toLowerCase();
       const list = d.bindings.filter((b) => !q || [b.mac, b.comment, b.address].some((x) => String(x).toLowerCase().includes(q)));
       $("#bcount").textContent = `الأجهزة: ${list.length} من ${d.bindings.length}`;
       $("#bind-body").innerHTML = list.map((b) => {
-        const p = pending.get(b.mac);
-        const warn = b.to_address ? ` <span class="badge bad" title="ترجمة عنوان قد تسبب تضارب">To Address</span>` : "";
-        return `<tr><td>${esc(b.comment) || '<span class="muted">—</span>'}</td><td class="ltr mono">${esc(b.mac)}</td>
+        const p = pending.get(b.id);
+        const warn = (b.to_address ? ` <span class="badge bad" title="ترجمة عنوان قد تسبب تضارب">To Address</span>` : "")
+          + (macCount[b.mac] > 1 ? ` <span class="badge warn" title="نفس الـ MAC مضاف أكثر من مرة — أي إجراء هنا يخص هذا السطر فقط">مكرر ×${macCount[b.mac]}</span>` : "");
+        return `<tr><td>${esc(b.comment) || '<span class="muted">—</span>'}</td><td class="ltr mono">${esc(b.mac)}${warn}</td>
         <td><span class="badge ${b.type === "blocked" ? "bad" : b.type === "bypassed" ? "info" : ""}">${esc(b.type)}</span></td>
         <td>${p ? badge(p.status) : b.disabled ? '<span class="badge bad">معطل</span>' : '<span class="badge ok">فعال</span>'}</td>
-        <td class="ltr"><small>${esc(b.address || "")}${b.to_address ? " → " + esc(b.to_address) : ""}</small>${warn}</td><td><small>${esc(b.server)}</small></td>
-        <td style="white-space:nowrap">${b.mac ? `
-          ${b.disabled ? `<button class="btn small" data-a="ben" data-m="${esc(b.mac)}">تفعيل</button>` : `<button class="btn small" data-a="bdis" data-m="${esc(b.mac)}">تعطيل</button>`}
-          <button class="btn small" data-a="bcom" data-m="${esc(b.mac)}" data-c="${esc(b.comment)}">تسمية</button>
-          <button class="btn small danger" data-a="bdel" data-m="${esc(b.mac)}">حذف</button>` : '<small class="muted">بدون MAC</small>'}</td></tr>`;
+        <td class="ltr"><small>${esc(b.address || "")}${b.to_address ? " → " + esc(b.to_address) : ""}</small></td><td><small>${esc(b.server)}</small></td>
+        <td style="white-space:nowrap">${!b.mac ? '<small class="muted">بدون MAC</small>' : !b.id ? '<small class="muted">حدّث سكربت الراوتر</small>' : `
+          ${b.disabled ? `<button class="btn small" data-a="ben" data-i="${esc(b.id)}" data-m="${esc(b.mac)}" data-c="${esc(b.comment)}">تفعيل</button>` : `<button class="btn small" data-a="bdis" data-i="${esc(b.id)}" data-m="${esc(b.mac)}" data-c="${esc(b.comment)}">تعطيل</button>`}
+          <button class="btn small" data-a="bcom" data-i="${esc(b.id)}" data-m="${esc(b.mac)}" data-c="${esc(b.comment)}">تسمية</button>
+          <button class="btn small danger" data-a="bdel" data-i="${esc(b.id)}" data-m="${esc(b.mac)}" data-c="${esc(b.comment)}">حذف</button>`}</td></tr>`;
       }).join("") || `<tr><td colspan="7" class="muted">لا يوجد</td></tr>`;
       $("#bind-body").querySelectorAll("[data-a]").forEach((b) => b.onclick = async () => {
-        const a = b.dataset.a, m = b.dataset.m; let value = "";
-        if (a === "bdel" && !confirm(`حذف الجهاز ${m} من الـ IP Binding؟`)) return;
-        if (a === "bcom") { value = prompt("الاسم الجديد:", b.dataset.c || ""); if (value === null) return; }
-        if (await run(() => post(`/api/router/${S.rid}/cmd`, { action: a, target: m, value }), "أُرسل الأمر")) { Object.assign(d, await loadDetail(S.rid)); fill(); }
+        const a = b.dataset.a, m = b.dataset.m, c = b.dataset.c || ""; let value = "";
+        if (a === "bdel" && !confirm(`حذف هذا السطر فقط من الـ IP Binding؟\n${c}  ${m}`)) return;
+        if (a === "bdis" && !confirm(`تعطيل الـ Bypass لهذا الجهاز؟\n${c}  ${m}\nإذا لم يبق له سطر فعال سيُطلب منه تسجيل الدخول.`)) return;
+        if (a === "bcom") { value = prompt("الاسم الجديد:", c); if (value === null) return; }
+        if (await run(() => post(`/api/router/${S.rid}/cmd`, { action: a, target: b.dataset.i, value }), "أُرسل الأمر")) { Object.assign(d, await loadDetail(S.rid)); fill(); }
       });
     }
     fill();

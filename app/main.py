@@ -199,10 +199,19 @@ def command(rid: str, body: CmdIn, _: str = Depends(auth)):
         else:
             args = [target, "", "", ""]
         label = f"{LABELS[a]}: {target}"
-    elif a in BIND_ACTIONS:
+    elif a == "hkick":
         target = mac(body.target)
-        args = [target, proto.clean_text(body.value) if a == "bcom" else "", "", ""]
+        args = [target, "", "", ""]
         label = f"{LABELS[a]}: {target}"
+    elif a in BIND_ACTIONS:
+        # Act on one exact binding row (its RouterOS id), never on every row with the
+        # same MAC: duplicates exist, and touching the enabled one would cut the device.
+        rowid = (body.target or "").strip()
+        b = next((x for x in r.bindings if x.get("id") and x["id"] == rowid), None) if proto.ROW_ID.match(rowid) else None
+        if not b:
+            raise HTTPException(400, "الجهاز غير موجود في آخر مزامنة — اضغط مزامنة ثم أعد المحاولة")
+        args = [rowid, b["mac"], proto.clean_text(body.value) if a == "bcom" else "", ""]
+        label = f"{LABELS[a]}: {b['mac']} {b['comment']}".strip()
     else:
         raise HTTPException(400, "إجراء غير معروف")
     c = store.enqueue(r.rid, a, args, label)
@@ -242,6 +251,8 @@ def add_binding(rid: str, body: BindIn, _: str = Depends(auth)):
     if body.type not in ("bypassed", "blocked", "regular"):
         raise HTTPException(400, "نوع غير صالح")
     server = safe(body.server, "السيرفر") if body.server else ""
+    if any(x["mac"] == m for x in r.bindings):
+        raise HTTPException(400, "هذا الـ MAC مضاف مسبقاً — عدّل أو فعّل الموجود بدل إضافة نسخة مكررة")
     c = store.enqueue(r.rid, "badd", [m, body.type, proto.clean_text(body.comment), server],
                       f"{LABELS['badd']}: {m} {proto.clean_text(body.comment)}")
     return {"ok": True, "id": c.id}

@@ -20,7 +20,10 @@ class FakeRouter:
         self.users = {"waqar": {"p": "123", "prof": "VIP", "dis": False, "comment": ""},
                       "ali": {"p": "123", "prof": "VIP", "dis": False, "comment": ""}}
         self.profiles = [("VIP", "0s", "0", ""), ("month", "4w2d00:00:00", "5000", "4w2d")]
-        self.bindings = {"F2:12:08:90:17:FD": {"type": "bypassed", "comment": "d31-ipad", "dis": False}}
+        # keyed by RouterOS row id; the same MAC may appear on several rows, as on real routers
+        self.bindings = {"*1": {"mac": "F2:12:08:90:17:FD", "type": "bypassed", "comment": "d31-ipad", "dis": False}}
+        self.next_id = 2
+        self.hosts = {"F2:12:08:90:17:FD"}
         self.active = [("waqar", "10.0.0.53", "96:AC:19:C3:95:36", "01:29:47", "4184211", "82052892", "mac-cookie")]
         self.results = ""
         self.sync = False
@@ -64,8 +67,9 @@ class FakeRouter:
             self.sync = False
             buf = self.header("sync") + "SB" + RS
             buf += "".join(FS.join(["P", *p]) + RS for p in self.profiles)
-            for m, b in self.bindings.items():
-                buf += FS.join(["B", m, "", "", b["type"], b["comment"], "true" if b["dis"] else "false", "hotspot1"]) + RS
+            for i, b in self.bindings.items():
+                buf += FS.join(["B", b["mac"], "", "", b["type"], b["comment"], "true" if b["dis"] else "false",
+                                "hotspot1", i]) + RS
             for n, u in self.users.items():
                 buf += FS.join(["U", n, u["p"], u["prof"], "true" if u["dis"] else "false", "1h2m3s", "1000", "200",
                                 "never", "", u["comment"], ""]) + RS
@@ -95,15 +99,24 @@ class FakeRouter:
         elif act == "kick":
             self.active = [x for x in self.active if x[0] != a1]
         elif act == "badd":
-            self.bindings[a1] = {"type": a2, "comment": a3, "dis": False}
-        elif act == "bdel":
-            self.bindings.pop(a1, None)
-        elif act in ("ben", "bdis"):
-            if a1 in self.bindings:
-                self.bindings[a1]["dis"] = act == "bdis"
-        elif act == "bcom":
-            if a1 in self.bindings:
-                self.bindings[a1]["comment"] = a2
+            if any(b["mac"] == a1 for b in self.bindings.values()):
+                return "err"
+            self.bindings[f"*{self.next_id:X}"] = {"mac": a1, "type": a2, "comment": a3, "dis": False}
+            self.next_id += 1
+        elif act in ("bdel", "ben", "bdis", "bcom"):
+            b = self.bindings.get(a1)
+            if not b or b["mac"] != a2:
+                return "err"
+            was_on = not b["dis"]
+            if act == "bdel":
+                del self.bindings[a1]
+            elif act == "bcom":
+                b["comment"] = a3
+            else:
+                b["dis"] = act == "bdis"
+            if act in ("bdel", "bdis") and was_on and not any(
+                    x["mac"] == a2 and not x["dis"] for x in self.bindings.values()):
+                self.hosts.discard(a2)
         elif act == "hkick":
             pass
         else:

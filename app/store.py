@@ -140,7 +140,7 @@ class Store:
                         "mac": proto.field(rec, 1).upper(), "address": proto.field(rec, 2),
                         "to_address": proto.field(rec, 3), "type": proto.field(rec, 4) or "regular",
                         "comment": proto.field(rec, 5), "disabled": proto.field(rec, 6) == "true",
-                        "server": proto.field(rec, 7) or "all",
+                        "server": proto.field(rec, 7) or "all", "id": proto.field(rec, 8),
                     })
                 elif t == "U" and r.staging is not None:
                     r.staging["users"].append({
